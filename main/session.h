@@ -1,0 +1,26 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef enum { DOUBAO, AGENT } provider_t;
+typedef enum { IDLE, LISTENING, SPEAKING } phase_t;
+typedef struct {
+    phase_t phase;
+    provider_t provider;
+    uint32_t epoch;
+    int64_t active_ms;
+} session_t;
+
+// Owned by the UI task. Old cloud packets must carry the epoch that created them.
+void session_listen(session_t *s, int64_t now);
+void session_stop(session_t *s);
+void session_switch(session_t *s, provider_t to);
+bool session_reply(session_t *s, uint32_t epoch, int64_t now);
+bool session_expire(session_t *s, int64_t now);
+const char *phase_name(phase_t phase);
+const char *provider_name(provider_t provider);
+int local_switch(const char *text);
+
+typedef enum { NO_ACTION, END_CHAT, LOUDER, QUIETER, BRIGHTER, DIMMER } device_action_t;
+device_action_t local_action(const char *text);
+int adjust_level(int current, int step, int minimum);

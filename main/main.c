@@ -1,0 +1,261 @@
+#include "speaker.h"
+#include "esp_board_init.h"
+#include "LVGL_Driver.h"
+#include "esp_vfs_fat.h"
+#include "driver/sdmmc_host.h"
+#include "sdmmc_cmd.h"
+#include "nvs_flash.h"
+#include "nvs.h"
+#include <time.h>
+
+QueueHandle_t events;
+static session_t session;
+static nvs_handle_t prefs;
+static bool sd, ready;
+static char address[24] = "Offline";
+static uint8_t volume = 32, brightness = 65;
+static lv_obj_t *face, *clock_label, *date_label, *detail, *meter, *service, *network;
+static int64_t message_end;
+
+static bool mount_sd(void) {
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+    slot.width = 1;
+    slot.clk = 14;
+    slot.cmd = 17;
+    slot.d0 = 16;
+    slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+    esp_vfs_fat_sdmmc_mount_config_t config = {.max_files = 4, .format_if_mount_failed = false};
+    sdmmc_card_t *card = NULL;
+    esp_err_t err = esp_vfs_fat_sdmmc_mount("/sdcard", &host, &slot, &config, &card);
+    ESP_LOGI("sd", "mount: %s", esp_err_to_name(err));
+    return err == ESP_OK;
+}
+
+static lv_obj_t *label(int y, uint32_t color, const lv_font_t *font) {
+    lv_obj_t *l = lv_label_create(face);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, y);
+    lv_label_set_text(l, "");
+    return l;
+}
+
+static void tap(lv_event_t *ev) {
+    if (session.provider == AGENT && lv_event_get_code(ev) == LV_EVENT_SHORT_CLICKED)
+        post((speaker_event_t){.kind = SELECT, .value = DOUBAO});
+    else if (lv_event_get_code(ev) == LV_EVENT_SHORT_CLICKED)
+        post((speaker_event_t){.kind = session.phase == IDLE ? WAKE : STOP});
+    else
+        post((speaker_event_t){.kind = TONE});
+}
+
+static void draw_face(void) {
+    face = lv_scr_act();
+    lv_obj_set_style_bg_color(face, lv_color_hex(0x081521), 0);
+    lv_obj_clear_flag(face, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(face, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(face, tap, LV_EVENT_SHORT_CLICKED, NULL);
+    lv_obj_add_event_cb(face, tap, LV_EVENT_LONG_PRESSED, NULL);
+    service = label(-123, 0x77e8cb, &lv_font_montserrat_18);
+    clock_label = label(-66, 0xf4f8fa, &lv_font_montserrat_48);
+    date_label = label(-23, 0x9daec0, &lv_font_montserrat_14);
+    meter = lv_bar_create(face);
+    lv_obj_set_size(meter, 176, 6);
+    lv_obj_align(meter, LV_ALIGN_CENTER, 0, 5);
+    lv_obj_set_style_bg_color(meter, lv_color_hex(0x77e8cb), LV_PART_INDICATOR);
+    detail = label(53, 0xf4f8fa, &lv_font_simsun_16_cjk);
+    lv_obj_set_size(detail, 264, 66);
+    lv_label_set_long_mode(detail, LV_LABEL_LONG_DOT);
+    network = label(116, 0x81b8f5, &lv_font_montserrat_14);
+}
+
+static void message(const char *text) {
+    lv_label_set_text(detail, text);
+    message_end = now_ms() + 4500;
+}
+
+static void save(const char *name, uint8_t v) {
+    if (nvs_set_u8(prefs, name, v) != ESP_OK || nvs_commit(prefs) != ESP_OK)
+        message("Settings not saved");
+}
+
+static void stop(void) {
+    voice_stop();
+    session_stop(&session);
+}
+
+static void handle(speaker_event_t e) {
+    if (e.epoch && e.epoch != session.epoch)
+        return;
+    switch (e.kind) {
+    case WAKE:
+        if (session.phase != IDLE) {
+            stop();
+            break;
+        }
+        if (!ready) {
+            message("Mic not ready");
+            break;
+        }
+        if (session.provider == AGENT) {
+            message("Agent unavailable / Tap for Doubao");
+            break;
+        }
+        session_listen(&session, now_ms());
+        if (!voice_start(session.epoch)) {
+            session_stop(&session);
+            message("Check WiFi, time or API key");
+        } else
+            message("Connecting...");
+        break;
+    case VOICE_READY:
+        ready = true;
+        break;
+    case STOP:
+        stop();
+        message("Idle");
+        break;
+    case TONE:
+        stop();
+        test_tone();
+        message("Speaker test");
+        break;
+    case BACKLIGHT:
+        brightness = e.value;
+        Set_Backlight(brightness);
+        save("light", brightness);
+        break;
+    case VOLUME:
+        volume = e.value;
+        esp_audio_set_play_vol(volume);
+        save("vol", volume);
+        break;
+    case SELECT:
+        if (session.provider != e.value) {
+            voice_stop();
+            session_switch(&session, e.value);
+            save("service", e.value);
+            message(e.value == AGENT ? "Agent not configured" : "Doubao");
+        }
+        break;
+    case ONLINE:
+        strlcpy(address, e.text, sizeof address);
+        break;
+    case OFFLINE:
+        strlcpy(address, "Offline", sizeof address);
+        stop();
+        break;
+    case HEARD: {
+        int which = local_switch(e.text);
+        if (which >= 0)
+            handle((speaker_event_t){.kind = SELECT, .value = which});
+        else {
+            session.active_ms = now_ms();
+            device_action_t act = local_action(e.text);
+            switch (act) {
+            case END_CHAT:
+                handle((speaker_event_t){.kind = STOP});
+                break;
+            case LOUDER:
+            case QUIETER:
+                handle((speaker_event_t){.kind = VOLUME,
+                                         .value = adjust_level(volume, act == LOUDER ? 10 : -10, 0)});
+                message("Volume adjusted");
+                break;
+            case BRIGHTER:
+            case DIMMER:
+                handle((speaker_event_t){.kind = BACKLIGHT,
+                                         .value =
+                                             adjust_level(brightness, act == BRIGHTER ? 10 : -10, 5)});
+                message("Brightness adjusted");
+                break;
+            default:
+                message(e.text);
+            }
+        }
+        break;
+    }
+    case CAPTION:
+        message(e.text);
+        session.active_ms = now_ms();
+        break;
+    case SPEECH:
+        session_reply(&session, e.epoch, now_ms());
+        break;
+    case PLAY_END:
+        session.phase = LISTENING;
+        session.active_ms = now_ms();
+        break;
+    case FAILURE:
+        stop();
+        message(e.text);
+        break;
+    }
+}
+
+static void tick(void) {
+    time_t t = time(NULL);
+    struct tm local;
+    localtime_r(&t, &local);
+    char when[36] = "--:--", day[36] = "Waiting for NTP";
+    if (local.tm_year >= 124) {
+        strftime(when, sizeof when, "%H:%M", &local);
+        strftime(day, sizeof day, "%a   %Y / %m / %d", &local);
+    }
+    lv_label_set_text(clock_label, when);
+    lv_label_set_text(date_label, day);
+    lv_label_set_text_fmt(service, "%s  /  %s", provider_name(session.provider),
+                          phase_name(session.phase));
+    lv_label_set_text_fmt(network, "%s   %s", address, sd ? "SD" : "");
+    if (now_ms() > message_end)
+        lv_label_set_text(detail, session.provider == AGENT ? "Agent unavailable / Tap for Doubao"
+                                  : ready ? "Hi Le Xin / Tap to talk\nHold for speaker test"
+                                          : "Starting audio");
+    publish_status(&session, volume, brightness, sd, address, ready);
+}
+
+void app_main(void) {
+    ESP_ERROR_CHECK(nvs_flash_init());
+    ESP_ERROR_CHECK(nvs_open("prefs", NVS_READWRITE, &prefs));
+    uint8_t selected = 0;
+    nvs_get_u8(prefs, "vol", &volume);
+    nvs_get_u8(prefs, "light", &brightness);
+    nvs_get_u8(prefs, "service", &selected);
+    session.provider = selected == AGENT ? AGENT : DOUBAO;
+    if (brightness < 5 || brightness > 100)
+        brightness = 65;
+    if (volume > 100)
+        volume = 32;
+    setenv("TZ", "CST-8", 1);
+    tzset();
+    events = xQueueCreate(24, sizeof(speaker_event_t));
+    assert(events);
+    ESP_ERROR_CHECK(esp_board_init(16000, 2, 16));
+    ESP_ERROR_CHECK(EXIO_Init());
+    LCD_Init();
+    LVGL_Init();
+    draw_face();
+    Set_Backlight(brightness);
+    esp_audio_set_play_vol(volume);
+    sd = mount_sd();
+    control_init();
+    voice_init();
+    int64_t next = 0;
+    for (;;) {
+        speaker_event_t event;
+        for (int i = 0; i < 12 && xQueueReceive(events, &event, 0); i++)
+            handle(event);
+        if (session_expire(&session, now_ms()))
+            voice_stop();
+        control_poll();
+        if (now_ms() >= next) {
+            tick();
+            next = now_ms() + 500;
+        }
+        lv_bar_set_value(meter, mic_peak * 100 / 32768, LV_ANIM_OFF);
+        lv_timer_handler();
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>声场 · 音箱调试</title>
+<style>
+*{box-sizing:border-box}body{background:#0e151c;color:#eef5fa;font:15px/1.5 system-ui,sans-serif;margin:0}
+main{width:min(880px,92%);margin:6vh auto}header,.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{padding:0 2px 16px;border-bottom:1px solid #33414c}h1{font-size:21px;font-weight:550;margin:0}small,#meta{color:#a9bdce}
+section{display:grid;grid-template-columns:1fr 1fr;gap:32px;align-items:center;margin:32px 0}
+.dial{border:1px solid #39565f;box-shadow:inset 0 0 0 9px #15232c,0 10px 40px #0003;border-radius:50%;aspect-ratio:1;width:min(92%,340px);margin:auto;
+background:radial-gradient(ellipse at 50% 90%,#1e3f4a,#0d1822 70%);display:grid;place-content:center;text-align:center;gap:10px}
+strong{font:500 36px system-ui}#connection,#platform,output{color:#75e3c6}#platform{letter-spacing:2px}
+fieldset{border:0;margin:0;padding:0;min-width:0}button,input{accent-color:#75e3c6;cursor:pointer}
+button{border-radius:10px;padding:11px 14px;color:inherit;border:1px solid #40525f;background:#1a2934;font:inherit}
+button:hover{border-color:#75e3c6}button.primary{background:#75e3c6;color:#09241e}button:disabled{opacity:.45;cursor:default}
+input{width:100%;margin:12px 0 24px}.actions button{flex:1}.actions{flex-wrap:wrap}
+meter{width:55%;height:12px}.level{margin:12px 0}.level output{min-width:55px;text-align:right;font-family:monospace}
+footer{border-top:1px solid #33414c;padding:16px 0;overflow-wrap:anywhere}#result{min-height:24px;color:#ffc67d}
+#update{background:#213944;padding:14px;border-radius:14px;margin:12px 0}
+@media(max-width:680px){section{grid-template-columns:1fr}.dial{width:240px}main{margin:3vh auto}}
+</style>
+<main>
+<header><h1>桌面音箱 <small> / 设备调试</small></h1><span id="connection">正在连接</span></header>
+<div id="update" hidden>新版本试运行中。确认屏幕、音频和网络正常后，点击保存。 <button data-cmd="confirm">确认新固件</button></div>
+<section>
+<div class="dial"><span id="platform">ESP32-S3</span><strong id="state">连接中</strong><span id="ip">—</span><small id="health">等待读取设备</small></div>
+<fieldset id="controls" disabled>
+<div class="row level">麦克风<meter id="mic" max="32768"></meter><output id="micnum">0</output></div>
+<div class="row level">回声参考<meter id="ref" max="32768"></meter><output id="refnum">0</output></div>
+<br>
+<label for="volume" class="row">音量 <output id="vol"></output></label><input id="volume" type="range" min="0" max="100">
+<label for="brightness" class="row">亮度 <output id="light"></output></label><input id="brightness" type="range" min="5" max="100">
+<div class="row actions"><button class="primary" data-cmd="tone">播放测试音</button><button data-cmd="stop">结束对话</button><button data-cmd="doubao">切回豆包</button></div>
+</fieldset>
+</section>
+<footer><span id="meta"></span><p id="result" role="status"></p><small>此页面只连接本机管理工具。音量条显示设备采样峰值，不传输录音。</small></footer>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+const set=(id,v)=>el(id).textContent=v;
+let editing=null;
+async function poll(){
+  try {
+    const r=await fetch("status"); if(!r.ok) throw Error();
+    const s=await r.json();
+    set("platform",s.provider==="doubao"?"豆包 · SEEDUPLEX":"AGENT · 待接入");
+    set("state",({Listening:"聆听中",Idle:"待机",Speaking:"播放中"})[s.state]||s.state);
+    set("ip",s.ip);set("connection","● 已连接");
+    set("health",(s.afe?"语音前端就绪":"正在检查麦克风")+" · "+(s.sd?"已挂载 SD":"未挂载 SD"));
+    set("meta",s.board+"　v"+s.version+"　"+s.slot+"　运行 "+s.uptime+" 秒　可用堆内存 "+Math.round(s.heap/1024)+" KiB");
+    el("controls").disabled=false;el("update").hidden=!s.pending;
+    for(const name of ["mic","ref"]){ el(name).value=s[name+"_peak"];set(name+"num",s[name+"_peak"]); }
+    for(const [name,out] of [["volume","vol"],["brightness","light"]]){
+      if(editing!==name){el(name).value=s[name];set(out,s[name]+"%");}
+    }
+  } catch { set("connection","连接中断");el("controls").disabled=true;el("update").hidden=true; }
+  setTimeout(poll,1500);
+}
+async function send(cmd){
+  try {
+    const r=await fetch("control",{method:"POST",body:cmd});
+    set("result",r.ok?"指令已送达":"设备未接受指令，请检查当前状态");
+  }catch{set("result","无法连接本机管理工具");}
+}
+for(const button of document.querySelectorAll("button"))button.onclick=()=>send(button.dataset.cmd);
+for(const [name,out] of [["volume","vol"],["brightness","light"]]){
+  el(name).oninput=()=>{editing=name;set(out,el(name).value+"%");};
+  el(name).onchange=async()=>{await send(name+"="+el(name).value);editing=null;};
+}
+poll();
+</script>
+</html>

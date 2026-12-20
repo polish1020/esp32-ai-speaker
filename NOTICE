@@ -1,0 +1,5 @@
+Board sources in main/vendor/ and components/board_audio/ are derived from
+Waveshare ESP32-S3-Touch-LCD-1.85C, commit eb7b13a699fe3a1b1a23b49efc459e8caca3bd81
+https://github.com/waveshareteam/ESP32-S3-Touch-LCD-1.85C
+ESP-IDF/ESP32-S3-Touch-LCD-1.85C-Test, Apache-2.0 (see LICENSE).
+Upstream notices are retained. Local changes are marked in the source.

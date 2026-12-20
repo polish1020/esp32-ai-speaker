@@ -1,0 +1,226 @@
+// Volcengine Seeduplex Realtime protocol. Each worker owns one WebSocket at a time.
+#include "voice.h"
+#include "nvs.h"
+#include "esp_crt_bundle.h"
+#include "esp_websocket_client.h"
+#include "esp_heap_caps.h"
+#include "mbedtls/base64.h"
+#include "cJSON.h"
+#include <stdio.h>
+#include <string.h>
+
+#define ASR "conversation.item.input_audio_transcription."
+#define MAX_MESSAGE (96 * 1024)
+static const char open_session[] =
+    "{\"type\":\"session.create\",\"session\":{\"model\":\"1.2.6.1\","
+    "\"instructions\":\"请用中文自然、简短地回答。\","
+    "\"audio\":{\"input\":{\"format\":{\"type\":\"pcm\",\"rate\":16000}},"
+    "\"output\":{\"format\":{\"type\":\"pcm_s16le\",\"rate\":24000},"
+    "\"voice\":\"zh_female_vv_jupiter_bigtts\"}}}}";
+static char header[224];
+static atomic_bool joined, failed;
+static char *wire;
+static size_t used;
+static char caption[128], current_id[128], skipped[128];
+static bool speaking_over;
+
+bool cloud_configured(void) { return header[0] != 0; }
+
+static void emit(uint32_t epoch, event_kind_t kind, const char *text) {
+    speaker_event_t event = {.kind = kind, .epoch = epoch};
+    if (text) {
+        size_t n = strlen(text);
+        if (n >= sizeof event.text) {
+            n = sizeof event.text - 1;
+            while (n && ((unsigned char)text[n] & 0xc0) == 0x80)
+                --n;
+        }
+        memcpy(event.text, text, n);
+        event.text[n] = 0;
+    }
+    post(event);
+}
+
+static void append_text(uint32_t epoch, const char *text) {
+    if (!text)
+        return;
+    if (strlen(text) + strlen(caption) >= sizeof caption)
+        caption[0] = 0;
+    if (strlen(text) >= sizeof caption) {
+        text += strlen(text) - (sizeof caption - 1);
+        while (((unsigned char)*text & 0xc0) == 0x80)
+            ++text;
+    }
+    strlcat(caption, text, sizeof caption);
+    emit(epoch, CAPTION, caption);
+}
+
+static const char *field(cJSON *obj, const char *name) {
+    return cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(obj, name));
+}
+
+static void receive_event(uint32_t epoch) {
+    cJSON *obj = cJSON_Parse(wire);
+    const char *type = field(obj, "type"), *delta = field(obj, "delta"),
+               *id = field(obj, "response_id");
+    if (!type || !strcmp(type, "error"))
+        failed = true;
+    else if (!strcmp(type, "session.created")) {
+        joined = true;
+        emit(epoch, CAPTION, "Listening");
+    } else if (!strcmp(type, ASR "started")) {
+        speaking_over = true;
+        strlcpy(skipped, current_id, sizeof skipped);
+        cut_audio();
+        caption[0] = 0;
+        emit(epoch, PLAY_END, NULL);
+    } else if (!strcmp(type, ASR "delta"))
+        append_text(epoch, delta);
+    else if (!strcmp(type, ASR "completed") || !strcmp(type, ASR "failed")) {
+        speaking_over = false;
+        const char *text = field(obj, "transcript");
+        if (!text)
+            text = field(obj, "text");
+        if (text)
+            emit(epoch, HEARD, text);
+        caption[0] = 0;
+    } else if (!speaking_over && !(id && skipped[0] && !strcmp(id, skipped))) {
+        if (id)
+            strlcpy(current_id, id, sizeof current_id);
+        if (!strcmp(type, "response.output_text.delta"))
+            append_text(epoch, delta);
+        else if (!strcmp(type, "response.output_audio.delta")) {
+            if (delta && *delta && !play_delta(epoch, delta))
+                failed = true;
+        } else if (!strcmp(type, "response.output_audio.done"))
+            finish_audio(epoch);
+        else if (!strcmp(type, "session.closed"))
+            failed = true;
+    }
+    cJSON_Delete(obj);
+}
+
+static void on_ws(void *ctx, esp_event_base_t base, int32_t code, void *payload) {
+    uint32_t epoch = (uintptr_t)ctx;
+    if (live != epoch)
+        return;
+    if (code == WEBSOCKET_EVENT_DISCONNECTED || code == WEBSOCKET_EVENT_ERROR)
+        failed = true;
+    if (code != WEBSOCKET_EVENT_DATA)
+        return;
+    esp_websocket_event_data_t *d = payload;
+    if (d->op_code != 1 && d->op_code != 0)
+        return;
+    if (d->op_code == 1 && d->payload_offset == 0)
+        used = 0;
+    if (d->data_len < 0 || used + d->data_len >= MAX_MESSAGE) {
+        failed = true;
+        return;
+    }
+    if (d->data_len)
+        memcpy(wire + used, d->data_ptr, d->data_len);
+    used += d->data_len;
+    if (d->fin && d->payload_offset + d->data_len == d->payload_len) {
+        wire[used] = 0;
+        receive_event(epoch);
+        used = 0;
+    }
+}
+
+static bool send_text(esp_websocket_client_handle_t ws, const char *text) {
+    int n = strlen(text);
+    return esp_websocket_client_send_text(ws, text, n, pdMS_TO_TICKS(800)) == n;
+}
+
+static void run_session(uint32_t epoch) {
+    esp_websocket_client_config_t cfg = {
+        .uri = "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue",
+        .headers = header,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .disable_auto_reconnect = true,
+        .buffer_size = 4096,
+        .task_stack = 10240,
+        .network_timeout_ms = 6000};
+    esp_websocket_client_handle_t ws = esp_websocket_client_init(&cfg);
+    if (!ws)
+        return;
+    joined = false;
+    failed = false;
+    used = 0;
+    caption[0] = current_id[0] = skipped[0] = 0;
+    speaking_over = false;
+    esp_websocket_register_events(ws, WEBSOCKET_EVENT_ANY, on_ws, (void *)(uintptr_t)epoch);
+    if (esp_websocket_client_start(ws) != ESP_OK)
+        goto done;
+    int64_t deadline = now_ms() + 12000;
+    bool sent = false;
+    while (live == epoch && !failed && !joined && now_ms() < deadline) {
+        if (!sent && esp_websocket_client_is_connected(ws)) {
+            if (!send_text(ws, open_session))
+                break;
+            sent = true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    int64_t next = 0;
+    while (live == epoch && !failed && joined) {
+        pcm_frame_t frame;
+        if (!xQueueReceive(upstream, &frame, pdMS_TO_TICKS(50)) || frame.epoch != epoch)
+            continue;
+        char msg[960], encoded[860];
+        size_t len;
+        if (mbedtls_base64_encode((uint8_t *)encoded, sizeof encoded, &len, (uint8_t *)frame.pcm,
+                                  sizeof frame.pcm))
+            break;
+        encoded[len] = 0;
+        snprintf(msg, sizeof msg, "{\"type\":\"input_audio_buffer.append\",\"audio\":\"%s\"}", encoded);
+        int64_t wait = next - now_ms();
+        if (wait > 0)
+            vTaskDelay(pdMS_TO_TICKS(wait));
+        if (live != epoch || !send_text(ws, msg))
+            break;
+        next += 20;
+        if (next < now_ms())
+            next = now_ms() + 20;
+    }
+    if (esp_websocket_client_is_connected(ws)) {
+        send_text(ws, "{\"type\":\"session.close\"}");
+        esp_websocket_client_close(ws, pdMS_TO_TICKS(500));
+    }
+done:
+    esp_websocket_client_destroy(ws);
+}
+
+static void worker(void *arg) {
+    for (;;) {
+        uint32_t epoch = live;
+        if (!epoch) {
+            vTaskDelay(pdMS_TO_TICKS(25));
+            continue;
+        }
+        run_session(epoch);
+        if (live == epoch) {
+            emit(epoch, FAILURE, "Cloud session ended");
+            while (live == epoch)
+                vTaskDelay(pdMS_TO_TICKS(50));
+        }
+    }
+}
+
+void duplex_init(void) {
+    nvs_handle_t h;
+    if (nvs_open("network", NVS_READONLY, &h) != ESP_OK)
+        return;
+    char api[192] = {0};
+    size_t n = sizeof api;
+    esp_err_t result = nvs_get_str(h, "key", api, &n);
+    nvs_close(h);
+    if (result != ESP_OK || !api[0])
+        return;
+    wire = heap_caps_malloc(MAX_MESSAGE, MALLOC_CAP_SPIRAM);
+    if (!wire)
+        return;
+    snprintf(header, sizeof header, "X-Api-Key: %s\r\n", api);
+    if (xTaskCreate(worker, "duplex", 8192, NULL, 5, NULL) != pdPASS)
+        header[0] = 0;
+}

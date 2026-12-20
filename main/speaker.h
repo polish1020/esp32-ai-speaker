@@ -1,0 +1,40 @@
+#pragma once
+#include "session.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include <stdatomic.h>
+#include "esp_timer.h"
+
+typedef enum {
+    WAKE,
+    STOP,
+    TONE,
+    BACKLIGHT,
+    VOLUME,
+    SELECT,
+    ONLINE,
+    OFFLINE,
+    HEARD,
+    CAPTION,
+    SPEECH,
+    PLAY_END,
+    FAILURE,
+    VOICE_READY
+} event_kind_t;
+typedef struct {
+    event_kind_t kind;
+    int value;
+    uint32_t epoch;
+    char text[128];
+} speaker_event_t;
+extern QueueHandle_t events;
+extern atomic_int mic_peak, ref_peak;
+static inline int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
+static inline bool post(speaker_event_t event) { return xQueueSend(events, &event, 0) == pdTRUE; }
+void control_init(void);
+void control_poll(void);
+void publish_status(const session_t *s, int vol, int light, bool sd, const char *ip, bool ready);
+void voice_init(void);
+bool voice_start(uint32_t epoch);
+void voice_stop(void);
+void test_tone(void);
