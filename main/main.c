@@ -1,4 +1,5 @@
 #include "speaker.h"
+#include "device_tools.h"
 #include "esp_board_init.h"
 #include "LVGL_Driver.h"
 #include "esp_vfs_fat.h"
@@ -76,12 +77,34 @@ static void message(const char *text) {
     message_end = now_ms() + 4500;
 }
 
-static void save(const char *name, uint8_t v) {
-    if (nvs_set_u8(prefs, name, v) != ESP_OK || nvs_commit(prefs) != ESP_OK)
+static bool save(const char *name, uint8_t v) {
+    if (nvs_set_u8(prefs, name, v) != ESP_OK || nvs_commit(prefs) != ESP_OK) {
         message("Settings not saved");
+        return false;
+    }
+    return true;
+}
+
+// Local control and authenticated cloud calls run on the same UI task.
+static const char *set_level(event_kind_t kind, int value) {
+    if (value < (kind == BACKLIGHT ? 5 : 0) || value > 100)
+        return "invalid";
+    if (kind == BACKLIGHT) {
+        if (Set_Backlight(value) != ESP_OK)
+            return "hardware";
+        brightness = value;
+        return save("light", brightness) ? NULL : "storage";
+    }
+    int actual = -1;
+    if (esp_audio_set_play_vol(value) != ESP_OK || esp_audio_get_play_vol(&actual) != ESP_OK ||
+        actual != value)
+        return "hardware";
+    volume = actual;
+    return save("vol", volume) ? NULL : "storage";
 }
 
 static void stop(void) {
+    device_tools_cancel();
     voice_stop();
     session_stop(&session);
 }
@@ -123,18 +146,14 @@ static void handle(speaker_event_t e) {
         message("Speaker test");
         break;
     case BACKLIGHT:
-        brightness = e.value;
-        Set_Backlight(brightness);
-        save("light", brightness);
-        break;
     case VOLUME:
-        volume = e.value;
-        esp_audio_set_play_vol(volume);
-        save("vol", volume);
+        if (set_level(e.kind, e.value))
+            message("Setting failed");
         break;
     case SELECT:
         if (session.provider != e.value) {
             voice_stop();
+            device_tools_cancel();
             session_switch(&session, e.value);
             save("service", e.value);
             message(e.value == AGENT ? "Agent not configured" : "Doubao");
@@ -195,6 +214,28 @@ static void handle(speaker_event_t e) {
     }
 }
 
+static void poll_device_call(void) {
+    device_call_t req;
+    if (!device_tools_next(&req))
+        return;
+    const char *error = NULL;
+    switch (req.op) {
+    case TOOL_VOLUME:
+        error = set_level(VOLUME, req.value);
+        break;
+    case TOOL_BRIGHTNESS:
+        error = set_level(BACKLIGHT, req.value);
+        break;
+    case TOOL_STOP:
+        stop();
+        message("Idle");
+        break;
+    case TOOL_STATUS:
+        break;
+    }
+    device_tools_reply(&req, error, &session, volume, brightness);
+}
+
 static void tick(void) {
     time_t t = time(NULL);
     struct tm local;
@@ -240,6 +281,7 @@ void app_main(void) {
     Set_Backlight(brightness);
     esp_audio_set_play_vol(volume);
     sd = mount_sd();
+    device_tools_init();
     control_init();
     voice_init();
     int64_t next = 0;
@@ -247,8 +289,11 @@ void app_main(void) {
         speaker_event_t event;
         for (int i = 0; i < 12 && xQueueReceive(events, &event, 0); i++)
             handle(event);
-        if (session_expire(&session, now_ms()))
+        if (session_expire(&session, now_ms())) {
+            device_tools_cancel();
             voice_stop();
+        }
+        poll_device_call();
         control_poll();
         if (now_ms() >= next) {
             tick();

@@ -1,0 +1,13 @@
+[Unit]
+Description=Private Weixin to Harness socket
+
+[Socket]
+ListenStream=/run/speaker-wx-agent.sock
+SocketUser=speaker-weixin
+SocketMode=0600
+Accept=yes
+MaxConnections=2
+RemoveOnStop=true
+
+[Install]
+WantedBy=sockets.target

@@ -1,4 +1,5 @@
 #include "speaker.h"
+#include "device_tools.h"
 #include "esp_app_desc.h"
 #include "esp_ota_ops.h"
 #include "esp_https_server.h"
@@ -31,6 +32,7 @@ static void connect_later(void *arg) { esp_wifi_connect(); }
 
 static void network_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     if (base == IP_EVENT) {
+        device_tools_network(true);
         esp_netif_sntp_start();
         ip_event_got_ip_t *ev = data;
         speaker_event_t event = {.kind = ONLINE};
@@ -40,6 +42,7 @@ static void network_event(void *arg, esp_event_base_t base, int32_t id, void *da
     } else if (id == WIFI_EVENT_STA_START && configured) {
         esp_wifi_connect();
     } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
+        device_tools_network(false);
         post((speaker_event_t){.kind = OFFLINE});
         if (configured)
             esp_timer_start_once(retry, 5000000);
@@ -53,8 +56,21 @@ static bool provision(const char *line) {
     const char *pw = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "password"));
     const char *api = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "key"));
     bool ok = false;
-    if (ssid && pw && api && strlen(ssid) && strlen(ssid) <= 32 && strlen(pw) >= 8 &&
-        strlen(pw) <= 63 && strlen(api) < 192 && !strpbrk(api, "\r\n")) {
+    const char *host = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "toolhost"));
+    const char *key = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "toolkey"));
+    if (host && key) {
+        bool clear = !host[0] && !key[0];
+        bool valid = host[0] && strlen(host) < 120 &&
+                     strspn(host, "abcdefghijklmnopqrstuvwxyz0123456789-.") == strlen(host) &&
+                     strlen(key) == 64 && strspn(key, "0123456789abcdef") == 64;
+        nvs_handle_t h;
+        if ((clear || valid) && nvs_open("network", NVS_READWRITE, &h) == ESP_OK) {
+            ok = nvs_set_str(h, "toolhost", host) == ESP_OK &&
+                 nvs_set_str(h, "toolkey", key) == ESP_OK && nvs_commit(h) == ESP_OK;
+            nvs_close(h);
+        }
+    } else if (ssid && pw && api && strlen(ssid) && strlen(ssid) <= 32 && strlen(pw) >= 8 &&
+               strlen(pw) <= 63 && strlen(api) < 192 && !strpbrk(api, "\r\n")) {
         nvs_handle_t h;
         if (nvs_open("network", NVS_READWRITE, &h) == ESP_OK) {
             ok = nvs_set_str(h, "ssid", ssid) == ESP_OK && nvs_set_str(h, "pw", pw) == ESP_OK &&

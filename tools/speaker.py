@@ -19,7 +19,6 @@ LOCAL = ROOT / ".local"
 
 
 def setup(port):
-    import serial
     ssid = input("2.4 GHz Wi-Fi SSID: ")
     password = getpass.getpass("Wi-Fi password: ")
     key = getpass.getpass("Volcengine X-Api-Key (blank disables cloud): ").strip()
@@ -28,6 +27,21 @@ def setup(port):
         raise ValueError("Check the SSID, password and API key lengths.")
     line = json.dumps(dict(ssid=ssid, password=password, key=key),
                       ensure_ascii=False).encode()
+    provision(port, line)
+
+
+def pair(port, host, clear):
+    host = "" if clear else host.strip().lower()
+    if not clear and not re.fullmatch(r"[a-z0-9.-]{1,119}", host):
+        raise ValueError("Pass --host with the server hostname only.")
+    key = "" if clear else getpass.getpass("Device token (64 hex): ").strip()
+    if not clear and not re.fullmatch(r"[0-9a-f]{64}", key):
+        raise ValueError("Expected a hostname and 64 lowercase hex digits.")
+    provision(port, json.dumps(dict(toolhost=host, toolkey=key)).encode())
+
+
+def provision(port, line):
+    import serial
     with serial.Serial(port, 115200, timeout=0.3, write_timeout=3) as dev:
         time.sleep(1)
         dev.reset_input_buffer()
@@ -147,6 +161,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("setup").add_argument("port")
+    pairing = sub.add_parser("pair")
+    pairing.add_argument("port")
+    pairing.add_argument("--host", default="")
+    pairing.add_argument("--clear", action="store_true")
     for cmd in ("status", "control", "ota", "panel"):
         subpar = sub.add_parser(cmd)
         subpar.add_argument("ip")
@@ -157,6 +175,8 @@ def main():
     args = parser.parse_args()
     if args.action == "setup":
         return setup(args.port)
+    if args.action == "pair":
+        return pair(args.port, args.host, args.clear)
     dev = Speaker(args.ip)
     if args.action == "panel":
         return panel(dev, args.port)

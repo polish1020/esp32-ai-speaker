@@ -1,0 +1,16 @@
+{
+  "name": "esp32-speaker-tools",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test *.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "ws": "8.23.4",
+    "zod": "4.6.7"
+  }
+}

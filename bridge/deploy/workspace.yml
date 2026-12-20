@@ -1,0 +1,3 @@
+- insert:
+    - id: weixin-workspace
+      name: /opt/speaker-bridge/workspace.mjs

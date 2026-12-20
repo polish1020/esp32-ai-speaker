@@ -1,0 +1,25 @@
+[Unit]
+Description=Simulated speaker (no physical device)
+After=nginx.service speaker-bridge.service
+Wants=speaker-bridge.service
+
+[Service]
+DynamicUser=yes
+WorkingDirectory=/opt/speaker-bridge
+LoadCredential=simulator:/etc/speaker-bridge/simulator.key
+Environment=SPEAKER_KEY_FILE=%d/simulator
+Environment=SPEAKER_LOOPBACK=1
+EnvironmentFile=/etc/speaker-bridge/simulator
+ExecStart=/opt/dsh-speaker/node/bin/node simulator.mjs
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=128M
+Restart=on-failure
+RestartSec=4
+
+[Install]
+WantedBy=multi-user.target

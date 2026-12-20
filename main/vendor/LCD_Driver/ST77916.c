@@ -362,13 +362,13 @@ void Backlight_Init(void)
 
     Set_Backlight(LCD_Backlight);      //0~100
 }
-void Set_Backlight(uint8_t Light)
+esp_err_t Set_Backlight(uint8_t Light)
 {
     if(Light > Backlight_MAX) Light = Backlight_MAX;
     uint16_t Duty = LEDC_MAX_Duty-(81*(Backlight_MAX-Light));
     if(Light == 0)
         Duty = 0;
-    ledc_set_duty(ledc_channel.speed_mode, ledc_channel.channel, Duty);
-    ledc_update_duty(ledc_channel.speed_mode, ledc_channel.channel);
+    if (ledc_set_duty(ledc_channel.speed_mode, ledc_channel.channel, Duty) != ESP_OK) return ESP_FAIL;
+    return ledc_update_duty(ledc_channel.speed_mode, ledc_channel.channel);
 }
 // end Backlight program

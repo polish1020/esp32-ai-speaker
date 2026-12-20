@@ -1,0 +1,27 @@
+[Unit]
+Description=Owner-only Weixin ClawBot text channel
+Requires=speaker-wx-agent.socket
+After=network-online.target speaker-wx-agent.socket
+Wants=network-online.target
+
+[Service]
+User=speaker-weixin
+Group=speaker-weixin
+StateDirectory=speaker-weixin
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/speaker-weixin
+ExecStart=/usr/bin/python3 -I /opt/speaker-bridge/weixin.py
+Restart=on-failure
+RestartSec=15
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+IPAddressDeny=100.100.100.200/32
+IPAddressDeny=169.254.169.254/32
+UMask=0077
+MemoryMax=96M
+
+[Install]
+WantedBy=multi-user.target

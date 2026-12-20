@@ -1,0 +1,24 @@
+[Unit]
+Description=Restricted Weixin Harness turn
+[Service]
+User=dsh-speaker
+Group=dsh-speaker
+WorkingDirectory=/var/lib/dsh-speaker/weixin-workspace
+Environment=HOME=/var/lib/dsh-speaker
+Environment=WX_REGISTER=1
+Environment=PATH=/opt/dsh-speaker/node/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 -I /opt/speaker-bridge/wx_agent.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/dsh-speaker/.dsh /var/lib/dsh-speaker/weixin-workspace
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+IPAddressDeny=100.100.100.200/32
+IPAddressDeny=169.254.169.254/32
+RuntimeMaxSec=165
+UMask=0077
+MemoryMax=540M

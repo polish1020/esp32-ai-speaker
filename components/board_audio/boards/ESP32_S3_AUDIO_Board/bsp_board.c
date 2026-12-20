@@ -239,8 +239,7 @@ esp_err_t bsp_audio_set_play_vol(int volume)
         ESP_LOGE(TAG, "DAC codec init fail");
         return ESP_FAIL;
     }
-    esp_codec_dev_set_out_vol(play_dev, volume);
-    return ESP_OK;
+    return esp_codec_dev_set_out_vol(play_dev, volume) == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL;
 }
 
 esp_err_t bsp_audio_get_play_vol(int *volume)
@@ -249,8 +248,7 @@ esp_err_t bsp_audio_get_play_vol(int *volume)
         ESP_LOGE(TAG, "DAC codec init fail");
         return ESP_FAIL;
     }
-    esp_codec_dev_get_out_vol(play_dev, volume);
-    return ESP_OK;
+    return esp_codec_dev_get_out_vol(play_dev, volume) == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL;
 }
 
 // static esp_err_t bsp_i2s_init(i2s_port_t i2s_num, uint32_t sample_rate, i2s_channel_fmt_t channel_format, i2s_bits_per_chan_t bits_per_chan)

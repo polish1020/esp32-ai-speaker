@@ -1,0 +1,2 @@
+# Keep the standard Harness profile. Withhold the device control extension here.
+- {id: mcp-speaker, disabled: true}

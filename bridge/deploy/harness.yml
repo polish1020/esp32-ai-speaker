@@ -1,0 +1,10 @@
+- insert:
+    - id: mcp-speaker
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: speaker
+        transport: stdio
+        command: /opt/dsh-speaker/node/bin/node
+        args: [/opt/speaker-bridge/mcp.mjs]
+        startupTimeoutMs: 15000
+        toolCallTimeoutMs: 8000
