@@ -4,7 +4,7 @@
 
 > **刷机前看外壳标签。** 需要 ESP32-S3、Rev2.0、16 MiB Flash、8 MiB PSRAM。用 [V2 标签示例](https://docs.waveshare.net/assets/images/product_05-7a49b04e37110838c0250267342aebd3.webp)、原厂界面 Rev2.0 或 PCB 丝印核实。仅凭外观或 BOX-EN 后缀无法确定硬件版本。V1、RP2350 和 AUDIO-Board 引脚不同，请勿刷入本工程。
 
-[开发计划及验收标准](docs/PLAN.md) · [本地会话交接](docs/HANDOFF.md) · [设备管理与恢复](docs/OPERATIONS.md) · [云端工具与模拟器](docs/DEVICE_TOOLS.md)
+**[到货调试路线与待办](docs/TODO.md)** · [GitHub Issues](https://github.com/polish1020/esp32-ai-speaker/issues) · [开发计划及验收标准](docs/PLAN.md) · [本地会话交接](docs/HANDOFF.md) · [设备管理与恢复](docs/OPERATIONS.md) · [云端工具与模拟器](docs/DEVICE_TOOLS.md)
 
 ## 当前能调试什么
 
@@ -74,7 +74,7 @@ python tools/speaker.py panel 192.168.1.50
 
 在本地仓库打开新会话，用下面这段指令即可继续。
 
-> 先读取 README.md、docs/HANDOFF.md、docs/OPERATIONS.md 和 docs/PLAN.md。检查本机 ESP-IDF 环境并完成干净构建和测试。有实机时先核对 V2、识别串口、备份原机，再按验收表逐项调试。不要打印或提交密钥和设备镜像。没有硬件时继续可离线验证的工作，将实机结果保留为待测。
+> 先读取 docs/TODO.md、docs/HANDOFF.md 和 docs/OPERATIONS.md，从 Issue #1 的只读检查开始。检查本机 ESP-IDF 环境并完成干净构建和测试。有实机时先核对 V2、识别串口、备份原机，再按验收表逐项调试。不要打印或提交密钥和设备镜像。没有硬件时继续可离线验证的工作，将实机结果保留为待测。
 
 ## 来源
 

@@ -1,6 +1,6 @@
 # 本地 Codex 交接
 
-**下一项任务是 M1 硬件验收。** 先用 [README](../README.md) 完成构建，再执行 [设备操作手册](OPERATIONS.md)。未收到设备时继续离线验证，不要标记真机项目完成。
+**下一项任务是 [#1 确认板型并备份](https://github.com/polish1020/esp32-ai-speaker/issues/1)。** 先看[调试路线与任务索引](TODO.md)。 先用 [README](../README.md) 完成构建，再执行 [设备操作手册](OPERATIONS.md)。未收到设备时继续离线验证，不要标记真机项目完成。
 
 ## 开始前
 
@@ -17,7 +17,7 @@ cc -std=c11 -Wall -Wextra -Werror -I main tests/session_test.c main/session.c -o
 ```
 
 4. 有硬件后，依次完成 USB 备份、首刷、无密钥本地自检、配网管理、试运行回退、真实语音。先使用低音量。请用户在本机隐藏输入处填写凭据，禁止索取聊天中的明文 Key。
-5. 每次调试记录版本、板型、操作、预期、实测结果和待修问题。更新 [验收表](PLAN.md)。遇到硬件故障优先保存脱敏日志与复现条件。
+5. 每次调试记录版本、板型、操作、预期、实测结果和待修问题。按[验收标准](PLAN.md)核对，在相应 Issue 记录结果。遇到硬件故障优先保存脱敏日志与复现条件。
 
 ## 代码地图
 
@@ -30,9 +30,15 @@ cc -std=c11 -Wall -Wextra -Werror -I main tests/session_test.c main/session.c -o
 | `main/duplex.c` | Seeduplex WSS、鉴权、事件与分片重组，API 变更优先检查这里 |
 | `main/session.c` | 会话代号、超时、服务选择和中文控制词，能够脱离 IDF 测试 |
 | `main/control.c` | USB 设置、Wi-Fi、SNTP、HTTPS 管理和 OTA 回滚确认 |
+| `main/device_tools.c` | 设备主动连 WSS，校验工具请求、时效和回执 |
+| `bridge/` | Harness MCP、设备桥和模拟器，见[工具联调](DEVICE_TOOLS.md)。微信旧适配器已退出部署 |
 | `tools/` | 开发身份生成、管理命令行和仅监听 127.0.0.1 的控制面板 |
 
 ## 联调注意事项
+
+- 首刷前可按[无凭据探测](DEVICE_TOOLS.md#从家庭网络检查入口)检查云端工具入口。503 不影响离线硬件和豆包直连验收。
+- 服务器目标保持模拟器，直到 #7 开始。先用普通 Harness 会话核对返回的 target。不要通过微信试验音箱工具。
+- mic_peak 是两个麦克风峰值的较大值，单路失效也可能有电平。确认两路时临时分别统计 RMNM 中索引 1 和 3 的峰值，与参考索引 0 对照。
 
 - 当前待机页以英文诊断信息为主，使用 LVGL 内置有限 CJK 字库。显示方框时先检查字体，不能据此判断 ASR 失败。
 - 唤醒模型为 wn9_hilexin。先确认本地 AFE 能输出，再测云端。无 Key 时触屏或唤醒出现检查网络、时间与 Key 的提示是预期行为。首版通话建议等连接完成再开口。

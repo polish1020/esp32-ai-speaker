@@ -57,6 +57,19 @@ systemctl is-active speaker-bridge speaker-simulator
 curl --unix-socket /run/speaker-bridge/tools.sock -d '{"name":"get_status","arguments":{}}' http://localhost/
 ```
 
+## 从家庭网络检查入口
+
+在将来连接音箱的同一 Wi-Fi 下运行下面的命令。替换示例主机名。Windows PowerShell 请把 `curl` 写成 `curl.exe`。示例中的 WebSocket 握手字段取自 RFC 6455，不含设备身份。不要附加登录 Cookie 或 Authorization。
+
+```sh
+curl --http1.1 --max-time 8 -i "https://speaker.example.org/speaker/v1" -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" -H "Sec-WebSocket-Version: 13"
+```
+
+- 预期收到 HTTP 401。桥拒绝无凭据连接。仅凭 401 无法确认合法设备能连接，仍需在 #7 验证实际回执。
+- 404 时检查精确路径、HTTP/1.1、升级头和 Nginx 站点。普通浏览器地址栏访问无法测试 WebSocket 升级。
+- 503、连接超时或 TLS 错误时先比较不同网络、DNS、证书和代理。记录状态码，勿贴出 Cookie 或完整请求头。不要禁用 TLS 校验或公开内部端口。
+- 本次服务器回环经 Nginx 返回 401，外部开发环境返回 503。家庭网络结果见 [#4](https://github.com/polish1020/esp32-ai-speaker/issues/4)。
+
 ## 真机切换
 
 1. 按 [操作手册](OPERATIONS.md) 完成 V2 验机、备份、刷机、配网和校时。确认家庭网络能访问服务域名并通过 TLS 校验。
@@ -71,18 +84,8 @@ systemctl restart speaker-bridge
 
 4. 读回 `target=device` 后先低音量测试。断网应报告离线。重连验证音量、亮度、停止和重启持久化。设备端以 `python tools/speaker.py pair PORT --clear` 解除配对。若需恢复模拟器，改回 `SPEAKER_TARGET=simulator`，重启 speaker-bridge 并执行 `systemctl enable --now speaker-simulator`。
 
-## 可选微信通道
+## 微信与音箱调试分开
 
-自建个人微信 ClawBot 适配器按腾讯 iLink 协议收发文字。只接受扫码所有者的近期私聊。消息执行前记录去重标记，回复最多 1600 字符。通过私有 socket 在独立目录 weixin-workspace 启动常规 headless 会话，复用会话 ID，发送 /new 在下一次提问时新建。网页端插件将记录挂到「微信 ClawBot」工作区。避免两端同时写入同一会话。微信不附加人设，隐藏 speaker 工具，不支持交互审批。
+已使用 [@xmanrui/dsh-im](https://github.com/xmanrui/dsh-im) 接入个人微信。当前微信绑定到[大肥鱼](https://github.com/mochi-fish/dsh-fish)主会话，待验证项见 [#13](https://github.com/polish1020/esp32-ai-speaker/issues/13)。请使用普通、已授权的 Harness 会话调试音箱。
 
-仅首次启用自建适配器时，在有交互终端的服务器执行下列命令。已绑定的机器无需重新扫码。
-
-```sh
-cd /opt/speaker-bridge
-sh deploy/install-weixin.sh
-sh deploy/pair.sh
-```
-
-出现 QR ready 后，在另一个受信管理终端将 /var/lib/speaker-weixin/login-url 内容转成二维码，例如用 `qrencode -t ANSIUTF8 < /var/lib/speaker-weixin/login-url`，手机扫码后按提示确认。账号文件仅保存在该服务的私有目录。不要将登录材料上传到在线转码工具。
-
-若换用社区 IM 插件，先停用 speaker-weixin，避免两个客户端轮询同一个账户。保留工作区和历史记录，核对新插件所有者白名单、会话绑定、文件回传与工具可见性后再决定是否移除旧服务。网页插件默认只影响 Web 配置。
+仓库内的 `weixin.py`、`wx_agent.py`、`workspace.mjs` 以及配套的微信部署文件仅保留作历史参考。自建服务、绑定和专属会话已经从服务器清理。日常部署不要运行 `install-weixin.sh`、`pair.sh` 或 `register.py --workspace`。不要让两个客户端轮询同一微信账号。新插件的权限和工具可见性需单独核对。
