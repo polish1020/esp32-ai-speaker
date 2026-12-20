@@ -1,0 +1,80 @@
+# ESP32 桌面 AI 音箱
+
+**v0.1.0 · 首次真机调试版**　目标硬件为微雪 **ESP32-S3-Touch-LCD-1.85C-BOX V2** 和同版 BOX-EN。运行时由设备直连火山引擎 Seeduplex。电脑用于开发和管理，日常对话无需电脑、中转服务器、小智或扣子账号。
+
+> **刷机前看外壳标签。** 需要 ESP32-S3、Rev2.0、16 MiB Flash、8 MiB PSRAM。用 [V2 标签示例](https://docs.waveshare.net/assets/images/product_05-7a49b04e37110838c0250267342aebd3.webp)、原厂界面 Rev2.0 或 PCB 丝印核实。仅凭外观或 BOX-EN 后缀无法确定硬件版本。V1、RP2350 和 AUDIO-Board 引脚不同，请勿刷入本工程。
+
+[开发计划及验收标准](docs/PLAN.md) · [本地会话交接](docs/HANDOFF.md) · [设备管理与恢复](docs/OPERATIONS.md)
+
+## 当前能调试什么
+
+| 模块 | 已写入代码 | 真机验收要点 |
+|---|---|---|
+| 圆屏、触摸 | 360 × 360 LVGL 时钟、日期、连接状态、峰值条、字幕 | 触控方向、中文缺字、背光 |
+| 音频 | ES7210 采集、ES8311 播放、ESP-SR 双麦前端、AEC、WakeNet | 检查真实声道、唤醒率和回声参考 |
+| 云端对话 | Seeduplex WSS、PCM 分帧、流式文字和声音、插话清队列、30 秒超时 | 需要有权限的火山引擎 Key、实际联网与收听测试 |
+| 设备管理 | USB 配网、自动重连、时间同步、局域网 HTTPS、Mac 回环管理页、NVS 设置 | 首次配网、掉线重连和断电保持 |
+| 升级 | 两个 5 MiB 应用分区、镜像校验、试运行确认与回滚 | 验证 A → B、超时回退、确认后重启 |
+| 扩展 | 可选 SD 卡挂载、服务切换状态和旧回复隔离 | 自有 Agent 仅预留状态，尚未接入。天气、音乐和完整中文字体见计划 |
+
+已通过 ESP-IDF 交叉编译和电脑端测试。**尚未在实体音箱上刷写，也未使用真实账号验证云端通话。**
+
+## 在 Mac 或 Windows 上开始
+
+安装 [ESP-IDF v5.5.2](https://docs.espressif.com/projects/esp-idf/en/v5.5.2/esp32s3/get-started/index.html)，选择 esp32s3。打开已激活 ESP-IDF 的终端，确保 Git、Python 3.10+、OpenSSL 可用。Windows 可用 ESP-IDF PowerShell，确保 OpenSSL 在 PATH 内。
+
+```sh
+git clone https://github.com/polish1020/esp32-ai-speaker.git
+cd esp32-ai-speaker
+idf.py --version
+python tools/init.py
+idf.py build
+python -m unittest discover -s tests -v
+```
+
+第一次构建需要联网下载组件和语音模型。目标芯片和默认配置在项目中指定。测试使用本机模拟 HTTPS 设备和刚编译的镜像，无需音箱和云端密钥。
+
+**保存好本机生成的 `.local/`。** 其中有设备证书、私钥与管理令牌。每台音箱使用独立的一份。构建产生的固件也包含这套管理凭据，不能公开分享。Wi-Fi 密码与语音密钥在 USB 配置时输入，不写入源码。
+
+## 到货后第一次操作
+
+1. 先用原厂程序确认硬件版本、屏幕和声音。用支持数据的 USB-C 线连接，首次调试可以不装 SD 卡。
+2. [备份原机 Flash 并完成首次烧录](docs/OPERATIONS.md#首次烧录)。首次切换分区会清除原设备数据，不能将整个出厂镜像当作 OTA 应用上传。
+3. 不配网络即可先测音频。对着麦克风说话，观察电平条。长按屏幕播放短测试音。唤醒词为 **“嗨，乐鑫”**，模型名 `wn9_hilexin`。未配置密钥时仅检查本地响应。
+4. 关闭串口监视器，用下面的命令配置设备。将 PORT 换成实际串口，如 `/dev/cu.usbmodem1101` 或 `COM5`。输入 2.4 GHz Wi-Fi 名称、密码和可选的火山引擎 API Key。留空 Key 会关闭云端语音，重新执行会覆盖旧值。
+
+```sh
+python tools/speaker.py setup PORT
+```
+
+5. 等设备重启并显示时间及 IP。将下面的 IP 换成实际地址，打开终端打印的完整 `http://127.0.0.1:8765/…/` 链接。
+
+```sh
+python tools/speaker.py status 192.168.1.50
+python tools/speaker.py panel 192.168.1.50
+```
+
+6. 已配置 Key 时，说唤醒词或轻触屏幕，等出现 Listening 提示再讲话。播放时试着直接插话。再次轻触可结束。长按会终止当前会话并播放测试音。
+
+### 语音指令
+
+唤醒使用本地模型。以下控制词在豆包返回最终转写后由设备精确匹配，依赖联网。首版只接受整句和可选的中文句号。
+
+| 说法 | 动作 |
+|---|---|
+| 音量调高 / 音量调低 | 每次调整 10，范围 0–100 |
+| 屏幕调亮 / 屏幕调暗 | 每次调整 10，范围 5–100 |
+| 结束对话 | 清空本轮并停止发送音频 |
+| 切换到我的助手 | 进入 Agent 预留状态，停止上传，屏幕提示未接入。轻触一次或在后台切回豆包 |
+
+待机时麦克风用于本地唤醒和电平显示。会话开始后音频发送到火山引擎，可能产生费用。首版未实现物理静音，私密场景请断电。
+
+## 交给本地 Codex
+
+在本地仓库打开新会话，用下面这段指令即可继续。
+
+> 先读取 README.md、docs/HANDOFF.md、docs/OPERATIONS.md 和 docs/PLAN.md。检查本机 ESP-IDF 环境并完成干净构建和测试。有实机时先核对 V2、识别串口、备份原机，再按验收表逐项调试。不要打印或提交密钥和设备镜像。没有硬件时继续可离线验证的工作，将实机结果保留为待测。
+
+## 来源
+
+底层代码来自 [微雪官方 V2 工程](https://github.com/waveshareteam/ESP32-S3-Touch-LCD-1.85C/tree/eb7b13a699fe3a1b1a23b49efc459e8caca3bd81/ESP-IDF/ESP32-S3-Touch-LCD-1.85C-Test)，保留 [NOTICE](NOTICE) 与 [Apache-2.0 许可证](LICENSE)。协议参照 [豆包 Seeduplex 实时语音](https://docs.volcengine.com/docs/doubao-voice/end-to-end-real-time-voice-full-duplex-version)。
