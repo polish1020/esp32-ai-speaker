@@ -1,0 +1,15 @@
+# Add under llm-pi-ai / config / providers alongside ark-plan.
+ark-xiaodou:
+  displayName: 小豆 · 快速回答
+  apiKeyEnv: ARK_MODEL_API_KEY
+  api: openai-completions
+  baseURL: https://ark.cn-beijing.volces.com/api/plan/v3
+  retryPolicy:
+    mode: normal
+    maxRetries: 1
+  models:
+    - id: deepseek-v4.1-flash
+      name: DeepSeek V4.1 Flash · 小豆
+      input: [text, image]
+      reasoningEfforts: { "off": "none", high: high }
+      compat: { thinkingFormat: deepseek }

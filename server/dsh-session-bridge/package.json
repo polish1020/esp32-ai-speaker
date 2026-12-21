@@ -1,12 +1,12 @@
 {
   "name": "dsh-session-bridge",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "DSH 会话桥接 · 将本机服务连接到已有工作区和会话，支持流式文本、工具进度、语音追问和打断。",
   "private": true,
   "type": "module",
   "main": "./index.mjs",
   "exports": {".":"./index.mjs","./client":"./client.js","./package.json":"./package.json"},
-  "files": ["index.mjs","stream.mjs","voice.mjs","client.js","cordis.patch.yml"],
+  "files": ["index.mjs","profile.mjs","stream.mjs","voice.mjs","client.js","cordis.patch.yml"],
   "dsh": {
     "bundle": {"patch":"./cordis.patch.yml"},
     "client": {"inject":["@deepseek-ai/dsh-client-ui-settings"],"platform":"web"}

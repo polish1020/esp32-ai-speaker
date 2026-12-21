@@ -1,3 +1,4 @@
+import {applyProfile} from './profile.mjs'
 import {subscribe} from './stream.mjs'
 import {voiceTurn} from './voice.mjs'
 import net from 'node:net'
@@ -5,7 +6,7 @@ import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
 
 export const name = 'dsh-session-bridge'
-export const inject = ['sessionController', 'agents', 'agentPresets', 'sessions', 'workspaceRegistry']
+export const inject = ['sessionController', 'agents', 'agentPresets', 'llm', 'sessions', 'workspaceRegistry']
 const home = process.env.DSH_BRIDGE_HOME || process.env.HOME + '/.lx06-host'
 const sock = home + '/voice.sock'
 const binding = home + '/workspace-session.json'
@@ -21,9 +22,10 @@ async function open(ctx) {
   const api = ctx.sessionController
   const workspace = await ctx.workspaceRegistry.resolveByPath(cwd) ?? await ctx.workspaceRegistry.create(cwd, title)
   check(workspace, 'workspace')
-  let id
+  let id, settings
   if (fs.existsSync(binding)) {
-    id = JSON.parse(fs.readFileSync(binding, 'utf8')).sessionId
+    settings = JSON.parse(fs.readFileSync(binding, 'utf8'))
+    id = settings.sessionId
     check(id && workspace.sessionIds.includes(id) && !ctx.workspaceRegistry.archivedSessionIds.includes(id), 'binding')
   } else {
     const created = await api.create({workspaceId: workspace.id, agentPreset: preset})
@@ -38,6 +40,7 @@ async function open(ctx) {
   const agent = ctx.agents.get(id)
   check(agent && ctx.agentPresets.presetForSession(agent.session) === preset, 'preset')
   check(agent.status === 'idle', 'busy')
+  if (settings) await applyProfile(ctx, agent, settings)
   return agent
 }
 
@@ -48,7 +51,8 @@ async function run(ctx, req, signal, io) {
   if (req.op === 'status') {
     const tools = agent.ctx.tools.getAll(agent).map(t=>t.name).sort()
     return {sessionId, pid:process.pid, preset, cwd:agent.session.header.cwd, tools,
-      model:agent.model.current()?.model}
+      model:agent.model.current()?.model,provider:agent.model.current()?.provider,
+      reasoningEffort:agent.model.current()?.reasoningEffort}
   }
   check(typeof req.question === 'string' && req.question.trim(), 'question')
   const requestId = randomUUID()

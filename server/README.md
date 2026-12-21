@@ -43,6 +43,14 @@ Python 库需与锁文件匹配。Linux 服务上运行守护程序用 -EsB，�
 - 当前只绑定一个 standard 会话，沿用其工作区权限、工具和记忆。并发请求可能得到忙提示。新服务如果需要独立权限或记忆，先另设服务身份和绑定。不要开放 TCP 直通或让客户端随意指定工作区。迁移时 DSH_BRIDGE_HOME 要在插件与两个中继中保持一致，另可设置 DSH_BRIDGE_WORKSPACE 和 DSH_BRIDGE_TITLE。
 - 实时文字来自 agent/assistant-stream，仅处理当前 Agent、请求和尝试的 text-delta。小豆以外的会话保留网页行为。语音模式首句在第 10 字后遇标点或约 34 字时发出，后续片段较长。小爱每段需要完整 MP3，微雪可在同一段合成期间播放 PCM。短答可能直接走最终答案。
 
+### 仅为小豆关闭 Thinking
+
+私有桥接插件 v1.0.1 支持按绑定会话选择模型。小爱和微雪的 DSH 通道共用这一会话，在网页打开同一个小豆会话也沿用此选择。豆包直连、普通网页会话、微信和其他工作区不参与切换。
+
+1. 在 Web profile 的 cordis.patch.yml 中，将 [专用 provider](dsh-session-bridge/ark-xiaodou.example.yml) 整段缩进到 llm-pi-ai 的 config.providers 下，与 ark-plan 并列。继续用原来的 ARK_MODEL_API_KEY 和 deepseek-v4.1-flash。保留 agent-default-model 的 ark-plan。这里的 deepseek 兼容格式会显式发送 `thinking.type=disabled`，只省略推理参数会沿用上游默认值。
+2. 只在已有的 `~/.lx06-host/workspace-session.json` 增加 `"xiaodouThinking": "off"`，保留原 sessionId 和私有文件权限。更新插件或 provider 后重启 DSH，等 Web 与本机 socket 都就绪。桥接读取绑定时验证空闲会话和目标路由，调用 agent.model.select 并持久化。不要调用会更新全局默认值的 sessionController.selectModel。已绑定会话换成其他模型时不会强制切回。
+3. 本机发 `{"op":"status"}` 加换行可应用选择并检查 provider、model、reasoningEffort 和 preset。不要公开响应里的会话 ID。若要恢复，先将字段设为 `"default"`，查询一次 status 验证 ark-plan，再移除该字段。仅删字段不会撤销已持久化的选择。切回后才能安全移除专用 provider。
+
 ### 新服务器部署
 
 1. 先安装 DSH Web 服务并确认 standard 模式可用。用 DSH 运行用户配置模型，不把模型凭据拷入包内。在安全位置备份 profile、原有启动参数和工作区。要沿用旧会话，需私下迁移工作区、DSH 会话存储及 ~/.lx06-host/workspace-session.json 并保持路径相符。新安装无绑定时插件会在首次请求创建会话。不要复制运行时 socket。
@@ -50,7 +58,7 @@ Python 库需与锁文件匹配。Linux 服务上运行守护程序用 -EsB，�
 
 ```sh
 python3 server/prepare-catalog.py /opt/dsh-session-bridge --url https://dsh.example.com
-dsh plugin --profile web add file:/opt/dsh-session-bridge/tarballs/dsh-session-bridge-1.0.0.tgz --ignore-scripts
+dsh plugin --profile web add file:/opt/dsh-session-bridge/tarballs/dsh-session-bridge-1.0.1.tgz --ignore-scripts
 ```
 
 3. 要让本机市场也可发现，给 dsh-speaker 的 systemd 单元配置 Environment=DSH_MARKET_POLICY=/opt/dsh-session-bridge/policy.json。合并既有策略时只增加 catalogs 条目。当前服务器的私有包和 lockfile 可能引用 /opt/dsh-session-bridge 根目录下的同名 tgz，迁移时保留原包和校验值。升级应提升版本再重新打包。重启 DSH 后检查插件页和设置页，验证本地文件源有一个有效条目。无需上传到 npm 或社区市场。

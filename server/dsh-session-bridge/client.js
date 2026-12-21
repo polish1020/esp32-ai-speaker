@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({
         ['语音扩展','工具进度、语音追问、选项回填'],
       ]
       return h('section',{style:{maxWidth:720,padding:'16px 20px',lineHeight:1.6}},
-        h('small',{style:{opacity:.7}},'DSH Session Bridge　/　v1.0.0'),
+        h('small',{style:{opacity:.7}},'DSH Session Bridge　/　v1.0.1'),
         h('h2',{style:{marginTop:4}},title),
         h('p',null,'让本机服务通过同一个 DSH 进程发起对话。音箱网关负责语音识别与合成。'),
         h('dl',null,rows.map(([k,v])=>h('div',{key:k,style:{display:'flex',gap:14,borderTop:'1px solid #8884',padding:'12px 0'}},
