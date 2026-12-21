@@ -4,6 +4,8 @@
 
 ## 组件与入口
 
+[BOX V2 远程 OTA 与诊断](ops/README.md) 使用独立的 speaker-ops 服务。[配对与云端命令](../docs/REMOTE.md) 不依赖 DSH 插件。
+
 | 仓库目录 | 当前服务器 | 用途 |
 |---|---|---|
 | [dsh-session-bridge](dsh-session-bridge) | DSH Web profile 的同名私有包 | 在原有 DSH 进程内提交问题并接收增量。设置 → 会话桥接展示信息。插件市场的本机目录仅供本实例使用 |

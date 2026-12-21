@@ -1,4 +1,5 @@
 """USB provisioning and pinned HTTPS client. Requires Python 3.10 or newer."""
+
 import argparse
 import getpass
 import hashlib
@@ -6,13 +7,13 @@ import hmac
 import http.client
 import ipaddress
 import json
-from pathlib import Path
 import re
 import secrets
 import ssl
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import time
 import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = ROOT / ".local"
@@ -21,28 +22,72 @@ LOCAL = ROOT / ".local"
 def setup(port):
     ssid = input("2.4 GHz Wi-Fi SSID: ")
     password = getpass.getpass("Wi-Fi password: ")
-    key = getpass.getpass("Volcengine X-Api-Key (blank disables direct Seeduplex): ").strip()
-    if not (1 <= len(ssid.encode()) <= 32 and 8 <= len(password.encode()) <= 63
-            and len(key.encode()) < 192):
+    key = getpass.getpass(
+        "Volcengine X-Api-Key (blank disables direct Seeduplex): "
+    ).strip()
+    if not (
+        1 <= len(ssid.encode()) <= 32
+        and 8 <= len(password.encode()) <= 63
+        and len(key.encode()) < 192
+    ):
         raise ValueError("Check the SSID, password and API key lengths.")
-    line = json.dumps(dict(ssid=ssid, password=password, key=key),
-                      ensure_ascii=False).encode()
+    cert = (LOCAL / "device.crt").read_text()
+    private = (LOCAL / "device.key").read_text()
+    token = (LOCAL / "token").read_text().strip()
+    ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(
+        LOCAL / "device.crt", LOCAL / "device.key"
+    )
+    line = json.dumps(
+        {
+            "ssid": ssid,
+            "password": password,
+            "key": key,
+            "cert": cert,
+            "private": private,
+            "token": token,
+        },
+        ensure_ascii=False,
+    ).encode()
     provision(port, line)
 
 
-def pair(port, host, clear, voice=False):
+def pair(port, host, clear, voice=False, ops=False):
     host = "" if clear else host.strip().lower()
     if not clear and not re.fullmatch(r"[a-z0-9.-]{1,119}", host):
         raise ValueError("Pass --host with the server hostname only.")
-    key = "" if clear else getpass.getpass("Voice token (64 hex): " if voice else "Device token (64 hex): ").strip()
+    if ops:
+        public = "" if clear else input("OTA signing public key (DER hex): ").strip()
+        if not clear and not re.fullmatch(
+            r"3059301306072a8648ce3d020106082a8648ce3d03010703420004[0-9a-f]{128}",
+            public,
+        ):
+            raise ValueError("Expected a P-256 signing public key")
+    key = (
+        ""
+        if clear
+        else getpass.getpass(
+            "Ops token (64 hex): "
+            if ops
+            else "Voice token (64 hex): "
+            if voice
+            else "Device token (64 hex): "
+        ).strip()
+    )
     if not clear and not re.fullmatch(r"[0-9a-f]{64}", key):
         raise ValueError("Expected a hostname and 64 lowercase hex digits.")
-    fields = dict(voicehost=host, voicekey=key) if voice else dict(toolhost=host, toolkey=key)
+    fields = (
+        {"voicehost": host, "voicekey": key}
+        if voice
+        else {"toolhost": host, "toolkey": key}
+    )
+    if ops:
+        fields = {"opshost": host, "opskey": key, "opspub": public}
     provision(port, json.dumps(fields).encode())
 
 
 def provision(port, line):
     import serial
+
     with serial.Serial(port, 115200, timeout=0.3, write_timeout=3) as dev:
         time.sleep(1)
         dev.reset_input_buffer()
@@ -56,23 +101,33 @@ def provision(port, line):
                 return
             if b"SETUP_ERROR" in message:
                 raise ValueError("Device rejected settings.")
-    raise TimeoutError("No USB reply. Check the port and close any serial monitor first.")
+    raise TimeoutError(
+        "No USB reply. Check the port and close any serial monitor first."
+    )
 
 
 def valid_command(command):
     if command in ("stop", "doubao", "agent", "tone", "confirm"):
         return True
-    if re.fullmatch(r"voice=[0-8]",command):
+    if re.fullmatch(r"voice=[0-8]", command):
         return True
     match = re.fullmatch(r"(brightness|volume)=([0-9]{1,3})", command)
-    return bool(match and (5 if match[1] == "brightness" else 0) <= int(match[2]) <= 100)
+    return bool(
+        match and (5 if match[1] == "brightness" else 0) <= int(match[2]) <= 100
+    )
 
 
 def check_image(data):
-    if not (1024 <= len(data) <= 5 * 1024 * 1024 and data[0] == 0xE9
-            and data[12:14] == b"\x09\x00" and data[32:36] == b"\x32\x54\xcd\xab"
-            and data[80:112].split(b"\0")[0] == b"ai_speaker"):
-        raise ValueError("Expected an ESP32-S3 ai_speaker application image, not a merged image.")
+    if not (
+        1024 <= len(data) <= 5 * 1024 * 1024
+        and data[0] == 0xE9
+        and data[12:14] == b"\x09\x00"
+        and data[32:36] == b"\x32\x54\xcd\xab"
+        and data[80:112].split(b"\0")[0] == b"ai_speaker"
+    ):
+        raise ValueError(
+            "Expected an ESP32-S3 ai_speaker application image, not a merged image."
+        )
 
 
 class Speaker:
@@ -88,17 +143,28 @@ class Speaker:
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
         with self.lock:
-            conn = http.client.HTTPSConnection(self.host, context=ctx, timeout=90 if path=="ota" else 8)
+            conn = http.client.HTTPSConnection(
+                self.host, context=ctx, timeout=90 if path == "ota" else 8
+            )
             try:
                 conn.connect()
                 conn.auto_open = False
-                if not hmac.compare_digest(self.cert, conn.sock.getpeercert(binary_form=True)):
-                    raise ValueError("Wrong device certificate. Verify IP and .local identity.")
-                headers = {"Authorization": "Bearer " + self.token, "Connection": "close"}
+                if not hmac.compare_digest(
+                    self.cert, conn.sock.getpeercert(binary_form=True)
+                ):
+                    raise ValueError(
+                        "Wrong device certificate. Verify IP and .local identity."
+                    )
+                headers = {
+                    "Authorization": "Bearer " + self.token,
+                    "Connection": "close",
+                }
                 if path == "ota":
                     check_image(data)
                     headers["X-SHA256"] = hashlib.sha256(data).hexdigest()
-                conn.request("GET" if data is None else "POST", "/api/" + path, data, headers)
+                conn.request(
+                    "GET" if data is None else "POST", "/api/" + path, data, headers
+                )
                 resp = conn.getresponse()
                 text = resp.read(8192).decode()
                 if resp.status != 200:
@@ -123,8 +189,11 @@ def panel(device, port):
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Content-Security-Policy", "default-src 'none'; connect-src 'self'; "
-                             "style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; connect-src 'self'; "
+                "style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",
+            )
             self.end_headers()
             self.wfile.write(body)
 
@@ -135,14 +204,19 @@ def panel(device, port):
                 return self.send(html, "text/html")
             if self.path == base + "status":
                 try:
-                    return self.send(device.request("status").encode(), "application/json")
+                    return self.send(
+                        device.request("status").encode(), "application/json"
+                    )
                 except (OSError, ValueError, http.client.HTTPException):
                     return self.send_error(502)
             self.send_error(404)
 
         def do_POST(self):
-            if (self.headers.get("Host") != origin[7:] or self.headers.get("Origin") != origin
-                    or self.path != base + "control"):
+            if (
+                self.headers.get("Host") != origin[7:]
+                or self.headers.get("Origin") != origin
+                or self.path != base + "control"
+            ):
                 return self.send_error(403)
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -151,7 +225,9 @@ def panel(device, port):
                 cmd = self.rfile.read(length).decode("ascii")
                 if not valid_command(cmd):
                     return self.send_error(400)
-                self.send(device.request("control", cmd.encode()).encode(), "text/plain")
+                self.send(
+                    device.request("control", cmd.encode()).encode(), "text/plain"
+                )
             except (OSError, ValueError, http.client.HTTPException):
                 self.send_error(502)
 
@@ -165,7 +241,11 @@ def main():
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("setup").add_argument("port")
     pairing = sub.add_parser("pair")
-    pairing.add_argument("--voice", action="store_true", help="Pair the separate DSH voice endpoint")
+    mode = pairing.add_mutually_exclusive_group()
+    mode.add_argument("--ops", action="store_true", help="Pair remote logs and OTA")
+    mode.add_argument(
+        "--voice", action="store_true", help="Pair the separate DSH voice endpoint"
+    )
     pairing.add_argument("port")
     pairing.add_argument("--host", default="")
     pairing.add_argument("--clear", action="store_true")
@@ -180,7 +260,7 @@ def main():
     if args.action == "setup":
         return setup(args.port)
     if args.action == "pair":
-        return pair(args.port, args.host, args.clear, args.voice)
+        return pair(args.port, args.host, args.clear, args.voice, args.ops)
     dev = Speaker(args.ip)
     if args.action == "panel":
         return panel(dev, args.port)
@@ -189,15 +269,19 @@ def main():
         print(json.dumps(status, indent=2))
     elif args.action == "control":
         if not valid_command(args.command):
-            parser.error("Expected tone, stop, doubao, agent, confirm, voice=0..8, volume=0..100 or brightness=5..100")
+            parser.error(
+                "Expected tone, stop, doubao, agent, confirm, voice=0..8, volume=0..100 or brightness=5..100"
+            )
         print(dev.request("control", args.command.encode()))
     elif args.action == "ota":
         if status["state"] != "Idle" or status["pending"]:
             parser.error("Stop voice and confirm the previous firmware first.")
         data = (ROOT / "build" / "ai_speaker.bin").read_bytes()
         check_image(data)
-        if not all(x in data for x in ((LOCAL / "device.crt").read_bytes(), dev.token.encode())):
-            parser.error("Rebuild with the same .local identity before OTA.")
+        if b"BOX-V2-OPS-1" not in data or re.search(
+            rb"-----BEGIN [ A-Z]*PRIVATE KEY-----\s+[A-Za-z0-9+/]{16}", data
+        ):
+            parser.error("Expected a V2 app with USB-provisioned credentials.")
         print(dev.request("ota", data))
         print("Check the new slot, sound and mic. Confirm within 180 seconds with:")
         print(f"python tools/speaker.py control {dev.host} confirm")

@@ -11,13 +11,13 @@
 | 版本确认、备份、首刷和 USB 配对 | 家中 Mac 或 Windows，接数据线 | #1–#3，见[操作手册](OPERATIONS.md)和[语音配对](VOICE.md) |
 | 局域网 OTA 与回滚 | 同一网络的电脑，保留首刷身份 | [#5](https://github.com/polish1020/esp32-ai-speaker/issues/5) 记录旧版 → 新版 → 超时回退，再更新、手动确认、重启验证 |
 | 固件改动、编译、自动测试和服务端开发 | 随时可交给云端 Codex | 提交源码和测试结果。服务器权限需单独连接，仓库不含生产凭据 |
-| 正式更新与声学验收 | 当前在本地用原身份构建、无线上传，现场试听 | 记录设备实际运行的提交、版本、槽位、pending 和测试结果 |
+| 正式更新与声学验收 | 首次 USB 配对后可从云端发布应用，声学验收仍需现场试听 | 记录设备实际运行的提交、版本、槽位、pending 和测试结果 |
 
 **配对和验收优先级**　先确认家庭网络能访问语音入口，再走小豆 DSH。保持已有小爱和微雪共用的小豆工作区、会话、standard 预设和团子 2.0 音色。避免同时提问。用“嗨，乐鑫”验证本地唤醒，重点测连续五轮、播放时不自答、长故事中途打断和播完后 45 秒退出。按[语音验收](VOICE.md)记录结果，不加文本相似度过滤。Seeduplex 另行验收。通过前保留 LX06 服务。
 
-**换电脑**　首刷后私下备份同一台设备的 `.local/device.crt`、`.local/device.key` 和 `.local/token`。在新电脑运行 `tools/init.py` 前先恢复这三项，再重新构建。云端用临时身份做编译测试即可。不要把云端试编译的镜像直接发给真机。当前应用镜像内嵌私钥和令牌，不能上传到公共构建产物或 GitHub Release。
+**换电脑**　首刷后私下备份同一台设备的 `.local/device.crt`、`.local/device.key` 和 `.local/token`。更换局域网管理电脑时先恢复这三项。自 v0.3.0 起，设备管理身份随 USB 配网写入 NVS，云端构建不需要它们。云端可使用临时身份跑离线测试。旧版镜像和原始备份仍然保密。
 
-**以后想让家里电脑关机也能更新**　当前设备提供局域网 HTTPS 上传接口，已连接的语音和工具 WSS 都不支持固件下发。建议另行实现设备主动经 HTTPS 拉取经签名的版本清单与应用，先将设备身份从固件迁出。校验签名、目标板、版本、大小和摘要，待机再写备用分区。新版本需回报启动、联网及音频自检结果，验证断网和坏版本回滚后再启用远程确认。保留 USB 救援，不将管理端口映射到公网。上述远程发布能力尚未实现。
+**家里电脑关机后继续开发**　首刷后先验证局域网回滚，再按[远程 OTA 和日志](REMOTE.md)单独进行 USB 运维配对。现有 ECS 已装 speaker-ops，管理员通过 Workbench CLI 发布固件和读取事件。普通 Agent、语音和 MCP 工具都没有发布权限。保持双 5 MiB 分区。音乐等大文件优先使用 SD，不把持续日志写入 Flash。首次真机刷写、配对、断网回退和声学均待验收。不要把模拟上报记成真机通过。
 
 ### 结束本地调试时
 
@@ -25,7 +25,7 @@
 
 切回云端时可以直接发送以下内容。
 
-> 请读取 docs/HANDOFF.md、docs/TODO.md、docs/VOICE.md 和 server/README.md，核对最近提交与 GitHub Issue 中最后一次真机验收。继续首个未完成项，区分模拟测试和实测。保留小豆原会话及工作区，不重置配对。需要家庭网络、USB 或实际试听时，给出本地复测步骤并记录尚未验证的部分。
+> 请读取 docs/HANDOFF.md、docs/TODO.md、docs/VOICE.md、docs/REMOTE.md 和 server/README.md，核对最近提交与 GitHub Issue 中最后一次真机验收。继续首个未完成项，区分模拟测试和实测。保留小豆原会话及工作区，不重置配对。需要家庭网络、USB 或实际试听时，给出本地复测步骤并记录尚未验证的部分。
 
 ## 服务器开发交接
 
@@ -59,6 +59,8 @@ cc -std=c11 -Wall -Wextra -Werror -I main tests/session_test.c main/session.c -o
 | `main/duplex.c` | Seeduplex WSS、鉴权、事件与分片重组，API 变更优先检查这里 |
 | `main/session.c` | 会话代号、超时、服务选择和中文控制词，能够脱离 IDF 测试 |
 | `main/control.c` | USB 设置、Wi-Fi、SNTP、HTTPS 管理和 OTA 回滚确认 |
+| `main/ops.c`、`main/update_policy.c` | 诊断事件、验签、版本检查、备用分区写入与试运行确认 |
+| `server/ops/`、`tools/cloud_ops.py` | ECS 独立运维服务与管理员 CLI |
 | `main/device_tools.c` | 设备主动连 WSS，校验工具请求、时效和回执 |
 | `bridge/` | Harness MCP、设备桥和模拟器，见[工具联调](DEVICE_TOOLS.md)。微信旧适配器已退出部署 |
 | `tools/` | 开发身份生成、管理命令行和仅监听 127.0.0.1 的控制面板 |

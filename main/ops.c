@@ -1,0 +1,312 @@
+// Outbound-only management. No serial logs, transcripts, arbitrary URLs or commands.
+#include "ops.h"
+#include "update_policy.h"
+#include "esp_app_desc.h"
+#include "esp_crt_bundle.h"
+#include "esp_http_client.h"
+#include "esp_ota_ops.h"
+#include "esp_random.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include "mbedtls/pk.h"
+#include "mbedtls/sha256.h"
+#include "cJSON.h"
+#include <string.h>
+#include <time.h>
+#include <stdio.h>
+
+#define BATCH 24
+typedef struct {
+    uint32_t ms;
+    const char *name;
+} event_t;
+typedef struct {
+    phase_t phase;
+    provider_t provider;
+    bool healthy, pending;
+} state_t;
+static QueueHandle_t logs, states;
+static atomic_uint last_frame, lost;
+static char host[120], auth[72] = "Bearer ", pub[183], attempt[65], boot[17];
+static char report[2048], response[768];
+static event_t batch[BATCH];
+static unsigned count;
+
+void ops_afe_tick(void) { last_frame = (uint32_t)now_ms(); }
+bool ops_healthy(void) {
+    unsigned stamp = last_frame;
+    return stamp && (uint32_t)now_ms() - stamp < 3000;
+}
+
+void ops_log(const char *name) {
+    event_t e = {(uint32_t)now_ms(), name};
+    if (logs && !xQueueSend(logs, &e, 0))
+        lost++;
+}
+
+void ops_snapshot(const session_t *s, bool pending, bool healthy) {
+    if (!states)
+        return;
+    static int previous = -1;
+    if (previous != (int)s->phase) {
+        ops_log(s->phase == IDLE ? "idle" : s->phase == LISTENING ? "listening" : "speaking");
+        previous = s->phase;
+    }
+    state_t snap = {s->phase, s->provider, healthy, pending};
+    xQueueOverwrite(states, &snap);
+}
+
+static bool unhex(const char *in, uint8_t *out, size_t len) {
+    if (!in || strlen(in) != 2 * len || strspn(in, "abcdef0123456789") != 2 * len)
+        return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned x;
+        if (sscanf(in + 2 * i, "%2x", &x) != 1)
+            return false;
+        out[i] = x;
+    }
+    return true;
+}
+
+static bool verify(const char *msg, const char *sig) {
+    uint8_t der[91], hash[32], signature[72];
+    size_t len = sig ? strlen(sig) / 2 : 0;
+    if (len < 8 || len > sizeof signature || !unhex(pub, der, sizeof der) ||
+        !unhex(sig, signature, len))
+        return false;
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    bool ok = mbedtls_pk_parse_public_key(&pk, der, sizeof der) == 0 &&
+              mbedtls_pk_can_do(&pk, MBEDTLS_PK_ECDSA) &&
+              mbedtls_sha256((const unsigned char *)msg, strlen(msg), hash, 0) == 0 &&
+              mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, hash, sizeof hash, signature, len) == 0;
+    mbedtls_pk_free(&pk);
+    return ok;
+}
+
+static esp_http_client_handle_t request(const char *digest, int *length) {
+    char url[256];
+    snprintf(url, sizeof url, "https://%s/speaker/ops/v1/%s%s", host, digest ? "image/" : "report",
+             digest ? digest : "");
+    esp_http_client_config_t cfg = {.url = url,
+                                    .crt_bundle_attach = esp_crt_bundle_attach,
+                                    .user_agent = "BOX-V2-OPS-1",
+                                    .timeout_ms = 9000,
+                                    .disable_auto_redirect = true,
+                                    .method = digest ? HTTP_METHOD_GET : HTTP_METHOD_POST,
+                                    .buffer_size = 4096};
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    if (!c)
+        return NULL;
+    int send = digest ? 0 : strlen(report);
+    if (esp_http_client_set_header(c, "Authorization", auth) != ESP_OK ||
+        esp_http_client_open(c, send) != ESP_OK ||
+        (send && esp_http_client_write(c, report, send) != send))
+        goto fail;
+    int64_t n = esp_http_client_fetch_headers(c);
+    if (n <= 0 || n > 5 * 1024 * 1024 || esp_http_client_get_status_code(c) != 200)
+        goto fail;
+    *length = n;
+    return c;
+fail:
+    esp_http_client_cleanup(c);
+    return NULL;
+}
+
+// Preserve the attempted digest across rollback so a broken release never boot-loops.
+static bool remember(const char *hash, const char *v) {
+    nvs_handle_t h;
+    if (nvs_open("ops", NVS_READWRITE, &h) != ESP_OK)
+        return false;
+    bool ok = nvs_set_str(h, "sha", hash) == ESP_OK && nvs_set_str(h, "version", v) == ESP_OK &&
+              nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    if (ok)
+        strlcpy(attempt, hash, sizeof attempt);
+    return ok;
+}
+
+static const char *install(const char *v, int size, const char *hash) {
+    const esp_partition_t *p = esp_ota_get_next_update_partition(NULL);
+    if (!p || p->size < size)
+        return "rejected";
+    int len = 0;
+    esp_http_client_handle_t c = request(hash, &len);
+    if (!c)
+        return "download_failed";
+    esp_ota_handle_t handle;
+    const char *err = "download_failed";
+    if (len != size)
+        goto done;
+    if (esp_ota_begin(p, OTA_WITH_SEQUENTIAL_WRITES, &handle) != ESP_OK) {
+        err = "flash_failed";
+        goto done;
+    }
+    uint8_t expected[32], actual[32];
+    static uint8_t buf[4096];
+    mbedtls_sha256_context sha;
+    mbedtls_sha256_init(&sha);
+    int64_t end = now_ms() + 180000;
+    bool ok = unhex(hash, expected, sizeof expected) && !mbedtls_sha256_starts(&sha, 0);
+    while (ok && len > 0 && now_ms() < end) {
+        int n = esp_http_client_read(c, (char *)buf, len > sizeof buf ? sizeof buf : len);
+        if (n <= 0) {
+            ok = false;
+            break;
+        }
+        ok = !mbedtls_sha256_update(&sha, buf, n) && esp_ota_write(handle, buf, n) == ESP_OK;
+        if (!ok)
+            err = "flash_failed";
+        len -= n;
+    }
+    if (ok && len == 0) {
+        ok = !mbedtls_sha256_finish(&sha, actual) && !memcmp(actual, expected, sizeof expected);
+        if (!ok)
+            err = "verify_failed";
+    }
+    mbedtls_sha256_free(&sha);
+    if (!ok || len) {
+        esp_ota_abort(handle);
+        goto done;
+    }
+    esp_app_desc_t desc;
+    err = "verify_failed";
+    if (esp_ota_end(handle) != ESP_OK || esp_ota_get_partition_description(p, &desc) != ESP_OK ||
+        strncmp(desc.project_name, "ai_speaker", sizeof desc.project_name) ||
+        strncmp(desc.version, v, sizeof desc.version))
+        goto done;
+    err = "flash_failed";
+    if (remember(hash, v) && esp_ota_set_boot_partition(p) == ESP_OK)
+        err = NULL;
+done:
+    esp_http_client_cleanup(c);
+    return err;
+}
+
+static const char *field(cJSON *o, const char *name) {
+    return cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(o, name));
+}
+
+static void process(cJSON *obj, state_t s) {
+    if (!cJSON_IsObject(obj) || !obj->child)
+        return;
+    if (control_pending()) {
+        if (update_confirmable(s.pending, s.healthy, now_ms() / 1000, boot, field(obj, "confirm")))
+            control_confirm();
+        return;
+    }
+    const char *v = field(obj, "version"), *hash = field(obj, "sha");
+    cJSON *size = cJSON_GetObjectItemCaseSensitive(obj, "size");
+    cJSON *expires = cJSON_GetObjectItemCaseSensitive(obj, "expires");
+    char msg[160];
+    if (!cJSON_IsNumber(size) || !cJSON_IsNumber(expires) || size->valuedouble != size->valueint ||
+        expires->valuedouble < 1 || expires->valuedouble > 4294967295.0 ||
+        !update_manifest(msg, sizeof msg, v, esp_app_get_description()->version, size->valueint, hash,
+                         attempt, (int64_t)expires->valuedouble, time(NULL)) ||
+        !verify(msg, field(obj, "sig"))) {
+        ops_log("rejected");
+        return;
+    }
+    if (s.phase != IDLE || !s.healthy || !ops_healthy() || !control_lock_update()) {
+        ops_log("busy");
+        return;
+    }
+    ops_log("download");
+    const char *error = install(v, size->valueint, hash);
+    if (error)
+        ops_log(error);
+    control_release_update(!error);
+}
+
+static bool heartbeat(state_t s) {
+    while (count < BATCH && xQueueReceive(logs, &batch[count], 0))
+        count++;
+    int pos =
+        snprintf(report, sizeof report,
+                 "{\"version\":\"%s\",\"slot\":\"%s\",\"boot\":\"%s\",\"pending\":%s,\"afe\":%s,"
+                 "\"state\":\"%s\",\"provider\":\"%s\",\"attempt\":\"%s\",\"uptime\":%u,"
+                 "\"heap\":%u,\"mic\":%d,\"ref\":%d,\"dropped\":%u,\"interrupts\":%u,"
+                 "\"lost\":%u,\"reset\":%d,\"events\":[",
+                 esp_app_get_description()->version, esp_ota_get_running_partition()->label, boot,
+                 s.pending ? "true" : "false", s.healthy ? "true" : "false", phase_name(s.phase),
+                 provider_name(s.provider), attempt, (unsigned)(now_ms() / 1000),
+                 (unsigned)esp_get_free_heap_size(), (int)mic_peak, (int)ref_peak,
+                 (unsigned)dropped_frames, (unsigned)interruptions, (unsigned)lost, esp_reset_reason());
+    for (unsigned i = 0; i < count; i++) {
+        if (pos < 0 || pos >= sizeof report)
+            return false;
+        pos += snprintf(report + pos, sizeof report - pos, "%s[%u,\"%s\"]", i ? "," : "",
+                        (unsigned)batch[i].ms, batch[i].name);
+    }
+    if (pos < 0 || pos + 3 > sizeof report)
+        return false;
+    strcpy(report + pos, "]}");
+    int n = 0;
+    esp_http_client_handle_t c = request(NULL, &n);
+    if (!c)
+        return false;
+    bool ok = n < sizeof response && esp_http_client_read_response(c, response, n) == n;
+    esp_http_client_cleanup(c);
+    if (!ok)
+        return false;
+    response[n] = 0;
+    cJSON *obj = cJSON_ParseWithOpts(response, NULL, true);
+    if (!obj)
+        return false;
+    count = 0;
+    process(obj, s);
+    cJSON_Delete(obj);
+    return true;
+}
+
+static void task(void *arg) {
+    state_t s;
+    int64_t next = 0, earliest = 0;
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        if (time(NULL) < 1704067200 || now_ms() < earliest ||
+            (now_ms() < next && !uxQueueMessagesWaiting(logs)) || control_updating() ||
+            !xQueuePeek(states, &s, 0))
+            continue;
+        bool ok = heartbeat(s);
+        earliest = now_ms() + (s.pending ? 5000 : ok ? 8000 : 15000);
+        next = (s.pending || !ok) ? earliest : now_ms() + 30000;
+    }
+}
+
+void ops_init(void) {
+    nvs_handle_t h;
+    if (nvs_open("network", NVS_READONLY, &h) != ESP_OK)
+        return;
+    size_t hn = sizeof host, an = 65, pn = sizeof pub;
+    bool paired = nvs_get_str(h, "opshost", host, &hn) == ESP_OK && host[0] &&
+                  nvs_get_str(h, "opskey", auth + 7, &an) == ESP_OK && an == 65 &&
+                  nvs_get_str(h, "opspub", pub, &pn) == ESP_OK && pn == 183;
+    nvs_close(h);
+    if (!paired)
+        return;
+    snprintf(boot, sizeof boot, "%08x%08x", (unsigned)esp_random(), (unsigned)esp_random());
+    logs = xQueueCreate(48, sizeof(event_t));
+    states = xQueueCreate(1, sizeof(state_t));
+    if (!logs || !states)
+        return;
+    ops_log("boot");
+
+    if (nvs_open("ops", NVS_READONLY, &h) == ESP_OK) {
+        size_t n = sizeof attempt;
+        char v[32] = {0};
+        size_t vn = sizeof v;
+        if (nvs_get_str(h, "sha", attempt, &n) == ESP_OK &&
+            nvs_get_str(h, "version", v, &vn) == ESP_OK) {
+            if (update_newer(v, esp_app_get_description()->version))
+                ops_log("rollback");
+            else if (control_pending() && !strcmp(v, esp_app_get_description()->version))
+                ops_log("installed");
+        }
+        nvs_close(h);
+    }
+    if (control_pending())
+        ops_log("trial");
+    if (xTaskCreate(task, "ops", 12288, NULL, 2, NULL) != pdPASS)
+        ESP_LOGE("ops", "Insufficient memory for management task");
+}

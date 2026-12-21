@@ -1,4 +1,5 @@
 #include "speaker.h"
+#include "ops.h"
 #include "device_tools.h"
 #include "esp_app_desc.h"
 #include "esp_ota_ops.h"
@@ -15,9 +16,12 @@
 #include <string.h>
 #include <stdlib.h>
 
-extern const char token[] asm("_binary_token_start");
-extern const uint8_t cert[] asm("_binary_device_crt_start");
-extern const uint8_t key[] asm("_binary_device_key_start");
+// The LAN identity is provisioned over USB, never linked into a release.
+typedef struct {
+    char token[65], cert[896], key[384];
+} identity_t;
+static identity_t identity;
+static atomic_bool updating, voice_busy;
 static QueueHandle_t status_q;
 typedef struct {
     char body[768];
@@ -56,27 +60,43 @@ static bool provision(const char *line) {
     const char *pw = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "password"));
     const char *api = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "key"));
     bool ok = false;
+    bool ops = cJSON_HasObjectItem(root, "opshost");
+    const char *pub = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "opspub"));
     bool voice = cJSON_HasObjectItem(root, "voicehost");
-    const char *host_name = voice ? "voicehost" : "toolhost";
-    const char *key_name = voice ? "voicekey" : "toolkey";
+    const char *host_name = ops ? "opshost" : voice ? "voicehost" : "toolhost";
+    const char *key_name = ops ? "opskey" : voice ? "voicekey" : "toolkey";
     const char *host = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, host_name));
     const char *key = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, key_name));
+    const char *crt = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "cert"));
+    const char *pem = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "private"));
+    const char *token = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "token"));
     if (host && key) {
         bool clear = !host[0] && !key[0];
         bool valid = host[0] && strlen(host) < 120 &&
                      strspn(host, "abcdefghijklmnopqrstuvwxyz0123456789-.") == strlen(host) &&
                      strlen(key) == 64 && strspn(key, "0123456789abcdef") == 64;
         nvs_handle_t h;
+        if (ops && !clear)
+            valid = valid && pub && strlen(pub) == 182 && strspn(pub, "0123456789abcdef") == 182;
         if ((clear || valid) && nvs_open("network", NVS_READWRITE, &h) == ESP_OK) {
-            ok = nvs_set_str(h, host_name, host) == ESP_OK && nvs_set_str(h, key_name, key) == ESP_OK &&
+            ok = (!ops || nvs_set_str(h, "opspub", clear ? "" : pub) == ESP_OK) &&
+                 nvs_set_str(h, host_name, host) == ESP_OK && nvs_set_str(h, key_name, key) == ESP_OK &&
                  nvs_commit(h) == ESP_OK;
             nvs_close(h);
         }
-    } else if (ssid && pw && api && strlen(ssid) && strlen(ssid) <= 32 && strlen(pw) >= 8 &&
-               strlen(pw) <= 63 && strlen(api) < 192 && !strpbrk(api, "\r\n")) {
+    } else if (crt && pem && token && strlen(token) == 64 && strspn(token, "0123456789abcdef") == 64 &&
+               strlen(crt) < sizeof identity.cert && strlen(pem) < sizeof identity.key &&
+               strstr(crt, "BEGIN CERTIFICATE") && strstr(pem, "PRIVATE KEY") && ssid && pw && api &&
+               strlen(ssid) && strlen(ssid) <= 32 && strlen(pw) >= 8 && strlen(pw) <= 63 &&
+               strlen(api) < 192 && !strpbrk(api, "\r\n")) {
         nvs_handle_t h;
         if (nvs_open("network", NVS_READWRITE, &h) == ESP_OK) {
-            ok = nvs_set_str(h, "ssid", ssid) == ESP_OK && nvs_set_str(h, "pw", pw) == ESP_OK &&
+            identity_t next = {0};
+            strcpy(next.cert, crt);
+            strcpy(next.key, pem);
+            strcpy(next.token, token);
+            ok = nvs_set_blob(h, "lan", &next, sizeof next) == ESP_OK &&
+                 nvs_set_str(h, "ssid", ssid) == ESP_OK && nvs_set_str(h, "pw", pw) == ESP_OK &&
                  nvs_set_str(h, "key", api) == ESP_OK && nvs_commit(h) == ESP_OK;
             nvs_close(h);
         }
@@ -86,14 +106,14 @@ static bool provision(const char *line) {
 }
 
 static void usb_setup(void *arg) {
-    char line[768];
+    char line[2304];
     size_t used = 0;
     for (;;) {
         uint8_t ch;
         if (usb_serial_jtag_read_bytes(&ch, 1, pdMS_TO_TICKS(100)) != 1)
             continue;
         if (ch == '\n') {
-            if (used && used < sizeof line) {
+            if (used && used < sizeof line && !updating && !pending) {
                 line[used] = 0;
                 bool ok = provision(line);
                 memset(line, 0, sizeof line);
@@ -112,7 +132,8 @@ static void usb_setup(void *arg) {
 
 void publish_status(const session_t *s, int vol, int light, bool sd, const char *ip, bool ready) {
     snapshot_t snap;
-    audio_ready = ready;
+    audio_ready = ready && ops_healthy();
+    ops_snapshot(s, pending, audio_ready);
     snprintf(snap.body, sizeof snap.body,
              "{\"board\":\"1.85C-BOX-V2\",\"version\":\"%s\",\"slot\":\"%s\","
              "\"pending\":%s,\"ip\":\"%s\",\"volume\":%d,\"brightness\":%d,"
@@ -126,7 +147,7 @@ void publish_status(const session_t *s, int vol, int light, bool sd, const char 
              (int)channel_peak[1], (int)channel_peak[2], (int)channel_peak[3], (unsigned)dropped_frames,
              (unsigned)backlog_max, (unsigned)interruptions, (int)agent_voice,
              cloud_configured(AGENT) ? "true" : "false", s->working ? "true" : "false",
-             ready ? "true" : "false", sd ? "true" : "false", (unsigned)esp_get_free_heap_size(),
+             audio_ready ? "true" : "false", sd ? "true" : "false", (unsigned)esp_get_free_heap_size(),
              (unsigned)(now_ms() / 1000));
     xQueueOverwrite(status_q, &snap);
 }
@@ -134,7 +155,8 @@ void publish_status(const session_t *s, int vol, int light, bool sd, const char 
 static bool authorized(httpd_req_t *r) {
     char auth[72];
     if (httpd_req_get_hdr_value_str(r, "Authorization", auth, sizeof auth) != ESP_OK ||
-        strlen(auth) != 71 || strncmp(auth, "Bearer ", 7) || mbedtls_ct_memcmp(auth + 7, token, 64)) {
+        strlen(auth) != 71 || strncmp(auth, "Bearer ", 7) ||
+        mbedtls_ct_memcmp(auth + 7, identity.token, 64)) {
         httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "Denied");
         return false;
     }
@@ -156,6 +178,39 @@ static esp_err_t reject(httpd_req_t *r, const char *reason) {
     return ESP_FAIL;
 }
 
+bool control_confirm(void) {
+    if (!pending || !audio_ready || !ops_healthy() || now_ms() >= rollback_at ||
+        esp_ota_mark_app_valid_cancel_rollback() != ESP_OK)
+        return false;
+    pending = false;
+    ops_log("confirmed");
+    return true;
+}
+bool control_pending(void) { return pending; }
+bool control_updating(void) { return updating; }
+bool control_voice(bool active) {
+    voice_busy = active;
+    if (active && updating) {
+        voice_busy = false;
+        return false;
+    }
+    return true;
+}
+bool control_lock_update(void) {
+    if (atomic_exchange(&updating, true))
+        return false;
+    if (pending || reboot_at || voice_busy) {
+        updating = false;
+        return false;
+    }
+    return true;
+}
+void control_release_update(bool reboot) {
+    if (reboot)
+        reboot_at = 1;
+    else
+        updating = false;
+}
 static esp_err_t command(httpd_req_t *r) {
     if (!authorized(r))
         return ESP_FAIL;
@@ -174,9 +229,8 @@ static esp_err_t command(httpd_req_t *r) {
         return reject(r, "Bad command");
     speaker_event_t ev = {0};
     if (!strcmp(buf, "confirm")) {
-        if (!pending || !audio_ready || esp_ota_mark_app_valid_cancel_rollback() != ESP_OK)
+        if (!control_confirm())
             return reject(r, "No healthy pending update");
-        pending = false;
         return httpd_resp_sendstr(r, "confirmed");
     }
     if (!strcmp(buf, "tone"))
@@ -208,9 +262,7 @@ static esp_err_t command(httpd_req_t *r) {
     return httpd_resp_sendstr(r, "queued");
 }
 
-static esp_err_t ota(httpd_req_t *r) {
-    if (!authorized(r))
-        return ESP_FAIL;
+static esp_err_t lan_write(httpd_req_t *r) {
     const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
     char expected[65];
     if (pending || reboot_at || !part || r->content_len < 1024 || r->content_len > part->size ||
@@ -255,15 +307,25 @@ static esp_err_t ota(httpd_req_t *r) {
     return httpd_resp_sendstr(r, "rebooting");
 }
 
+static esp_err_t ota(httpd_req_t *r) {
+    if (!authorized(r))
+        return ESP_FAIL;
+    if (!control_lock_update())
+        return reject(r, "Device busy");
+    esp_err_t result = lan_write(r);
+    control_release_update(reboot_at != 0);
+    return result;
+}
+
 static void serve(void) {
     httpd_ssl_config_t c = HTTPD_SSL_CONFIG_DEFAULT();
     c.httpd.stack_size = 12288;
     c.httpd.max_open_sockets = 3;
     c.httpd.lru_purge_enable = true;
-    c.servercert = cert;
-    c.servercert_len = strlen((const char *)cert) + 1;
-    c.prvtkey_pem = key;
-    c.prvtkey_len = strlen((const char *)key) + 1;
+    c.servercert = (const uint8_t *)identity.cert;
+    c.servercert_len = strlen(identity.cert) + 1;
+    c.prvtkey_pem = (const uint8_t *)identity.key;
+    c.prvtkey_len = strlen(identity.key) + 1;
     httpd_handle_t server;
     ESP_ERROR_CHECK(httpd_ssl_start(&server, &c));
     const httpd_uri_t routes[] = {
@@ -283,10 +345,10 @@ void control_init(void) {
               state == ESP_OTA_IMG_PENDING_VERIFY;
     rollback_at = now_ms() + 180000;
     usb_serial_jtag_driver_config_t usb = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
-    usb.rx_buffer_size = 2048;
+    usb.rx_buffer_size = 4096;
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
     usb_serial_jtag_vfs_use_driver();
-    ESP_ERROR_CHECK(xTaskCreate(usb_setup, "setup", 5120, NULL, 4, NULL) == pdPASS ? ESP_OK
+    ESP_ERROR_CHECK(xTaskCreate(usb_setup, "setup", 9216, NULL, 4, NULL) == pdPASS ? ESP_OK
                                                                                    : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -297,6 +359,9 @@ void control_init(void) {
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     nvs_handle_t h;
     if (nvs_open("network", NVS_READONLY, &h) == ESP_OK) {
+        size_t len = sizeof identity;
+        if (nvs_get_blob(h, "lan", &identity, &len) != ESP_OK || len != sizeof identity)
+            memset(&identity, 0, sizeof identity);
         wifi_config_t cfg = {0};
         char ssid[33];
         size_t sn = sizeof ssid, pn = sizeof cfg.sta.password;
@@ -317,7 +382,9 @@ void control_init(void) {
     ntp.start = false;
     ESP_ERROR_CHECK(esp_netif_sntp_init(&ntp));
     ESP_ERROR_CHECK(esp_wifi_start());
-    serve();
+    if (identity.token[0])
+        serve();
+    ops_init();
 }
 
 void control_poll(void) {

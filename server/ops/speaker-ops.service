@@ -1,0 +1,26 @@
+[Unit]
+Description=BOX V2 diagnostic events and signed OTA
+After=network.target
+
+[Service]
+User=speaker-ops
+Group=speaker-ops
+StateDirectory=speaker-ops
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I /opt/speaker-ops/ops.py serve
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+MemoryMax=96M
+
+[Install]
+WantedBy=multi-user.target

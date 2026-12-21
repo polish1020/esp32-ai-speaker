@@ -1,10 +1,10 @@
 # ESP32 桌面 AI 音箱
 
-**v0.2.0 · 首次真机调试版**　目标硬件为微雪 **ESP32-S3-Touch-LCD-1.85C-BOX V2** 和同版 BOX-EN。支持 [小豆 DSH 语音](docs/VOICE.md) 和火山引擎 Seeduplex 直连。前者复用已有服务器，后者直连火山。两种模式均无需常驻电脑。
+**v0.3.0 · 远程运维与首次真机调试版**　目标硬件为微雪 **ESP32-S3-Touch-LCD-1.85C-BOX V2** 和同版 BOX-EN。支持 [小豆 DSH 语音](docs/VOICE.md) 和火山引擎 Seeduplex 直连。前者复用已有服务器，后者直连火山。两种模式均无需常驻电脑。
 
 > **刷机前看外壳标签。** 需要 ESP32-S3、Rev2.0、16 MiB Flash、8 MiB PSRAM。用 [V2 标签示例](https://docs.waveshare.net/assets/images/product_05-7a49b04e37110838c0250267342aebd3.webp)、原厂界面 Rev2.0 或 PCB 丝印核实。仅凭外观或 BOX-EN 后缀无法确定硬件版本。V1、RP2350 和 AUDIO-Board 引脚不同，请勿刷入本工程。
 
-**[到货调试路线与待办](docs/TODO.md)** · [GitHub Issues](https://github.com/polish1020/esp32-ai-speaker/issues) · [开发计划及验收标准](docs/PLAN.md) · [本地会话交接](docs/HANDOFF.md) · [设备管理与恢复](docs/OPERATIONS.md) · [云端工具与模拟器](docs/DEVICE_TOOLS.md)
+[远程 OTA 与日志](docs/REMOTE.md) · **[到货调试路线与待办](docs/TODO.md)** · [GitHub Issues](https://github.com/polish1020/esp32-ai-speaker/issues) · [开发计划及验收标准](docs/PLAN.md) · [本地会话交接](docs/HANDOFF.md) · [设备管理与恢复](docs/OPERATIONS.md) · [云端工具与模拟器](docs/DEVICE_TOOLS.md)
 
 ## 服务器与会话桥接
 
@@ -18,7 +18,7 @@
 | 音频 | ES7210 采集、ES8311 播放、ESP-SR 双麦前端、AEC、WakeNet | 检查真实声道、唤醒率和回声参考 |
 | 云端对话 | 两种 WSS 服务、PCM 分帧、字幕、插话清队列、播完后 45 秒空闲退出 | 需要有权限的火山引擎 Key、实际联网与收听测试 |
 | 设备管理 | USB 配网、自动重连、时间同步、局域网 HTTPS、Mac 回环管理页、NVS 设置 | 首次配网、掉线重连和断电保持 |
-| 升级 | 两个 5 MiB 应用分区、镜像校验、试运行确认与回滚 | 验证 A → B、超时回退、确认后重启 |
+| 升级 | 两个 5 MiB 应用分区、远程签名清单、HTTPS 取包、试运行确认与回滚 | 验证 A → B、超时回退、确认后重启 |
 | 云端控制 | Harness 经 MCP 调用状态、音量、亮度、停止，已用模拟器联调 | 真机配对与外网 WSS、硬件回执 |
 | 扩展 | 可选 SD 卡挂载、服务切换状态和旧回复隔离 | 天气、音乐和完整中文字体见计划 |
 
@@ -39,7 +39,7 @@ python -m unittest discover -s tests -v
 
 第一次构建需要联网下载组件和语音模型。目标芯片和默认配置在项目中指定。测试使用本机模拟 HTTPS 设备和刚编译的镜像，无需音箱和云端密钥。
 
-**保存好本机生成的 `.local/`。** 其中有设备证书、私钥与管理令牌。每台音箱使用独立的一份。构建产生的固件也包含这套管理凭据，不能公开分享。Wi-Fi 密码与语音密钥在 USB 配置时输入，不写入源码。
+**保存好本机生成的 `.local/`。** 其中有设备证书、私钥与管理令牌。每台音箱使用独立的一份。v0.3.0 起管理身份在 USB 配网时写入 NVS，不再编入应用镜像。请勿分享原厂备份、旧固件或带有设备身份的文件。Wi-Fi 密码与语音密钥在 USB 配置时输入，不写入源码。
 
 ## 到货后第一次操作
 
@@ -59,7 +59,9 @@ python tools/speaker.py status 192.168.1.50
 python tools/speaker.py panel 192.168.1.50
 ```
 
-6. 已配对小豆时先在面板选择小豆 DSH。配置好当前服务后，说唤醒词或轻触屏幕，等出现 Listening 提示再讲话。播放时试着直接插话。再次轻触可结束。长按会终止当前会话并播放测试音。
+6. 首次验证局域网回滚后，可用 [USB 运维配对](docs/REMOTE.md) 启用远程 OTA 与云端诊断。运维密钥与小豆语音配对相互独立。
+
+7. 已配对小豆时先在面板选择小豆 DSH。配置好当前服务后，说唤醒词或轻触屏幕，等出现 Listening 提示再讲话。播放时试着直接插话。再次轻触可结束。长按会终止当前会话并播放测试音。
 
 ### 语音指令
 

@@ -1,3 +1,4 @@
+#include "ops.h"
 #include "speaker.h"
 #include "device_tools.h"
 #include "esp_board_init.h"
@@ -130,6 +131,11 @@ static void handle(speaker_event_t e) {
             message(session.provider == AGENT ? "Pair Agent over USB" : "Set Doubao key over USB");
             break;
         }
+        if (!control_voice(true)) {
+            message("Updating");
+            break;
+        }
+        ops_log("wake");
         session_listen(&session, now_ms());
         if (!voice_start(session.epoch, session.provider)) {
             session_stop(&session);
@@ -138,9 +144,11 @@ static void handle(speaker_event_t e) {
             message("Connecting...");
         break;
     case VOICE_READY:
+        ops_log("audio_ready");
         ready = true;
         break;
     case STOP:
+        ops_log("stop");
         stop();
         message("Idle");
         break;
@@ -179,9 +187,11 @@ static void handle(speaker_event_t e) {
         }
         break;
     case ONLINE:
+        ops_log("online");
         strlcpy(address, e.text, sizeof address);
         break;
     case OFFLINE:
+        ops_log("offline");
         strlcpy(address, "Offline", sizeof address);
         stop();
         break;
@@ -220,6 +230,7 @@ static void handle(speaker_event_t e) {
         session.active_ms = now_ms();
         break;
     case WORKING:
+        ops_log("working");
         session.working = true;
         session.active_ms = now_ms();
         break;
@@ -232,6 +243,7 @@ static void handle(speaker_event_t e) {
         session.active_ms = now_ms();
         break;
     case FAILURE:
+        ops_log("error");
         stop();
         message(e.text);
         break;
@@ -316,10 +328,13 @@ void app_main(void) {
         for (int i = 0; i < 12 && xQueueReceive(events, &event, 0); i++)
             handle(event);
         if (session_expire(&session, now_ms())) {
+            ops_log("timeout");
             device_tools_cancel();
             voice_stop();
         }
         poll_device_call();
+        if (session.phase == IDLE)
+            control_voice(false);
         control_poll();
         if (now_ms() >= next) {
             tick();

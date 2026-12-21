@@ -1,3 +1,4 @@
+#include "ops.h"
 #include "esp_log.h"
 #include "voice.h"
 #include "esp_board_init.h"
@@ -172,6 +173,7 @@ static void process(void *arg) {
         afe_fetch_result_t *result = afe->fetch(engine);
         if (!result || result->ret_value == ESP_FAIL || !result->data)
             continue;
+        ops_afe_tick();
         if (!ready)
             ready = post((speaker_event_t){.kind = VOICE_READY});
         uint32_t epoch = live;

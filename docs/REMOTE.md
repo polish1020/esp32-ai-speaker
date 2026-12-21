@@ -1,0 +1,82 @@
+# BOX V2 远程 OTA 与云端日志
+
+适用于首次 USB 刷入本项目 v0.3.0 或更高版本的单台 ESP32-S3-Touch-LCD-1.85C-BOX V2。当前保持原分区表，两个 5 MiB 应用分区交替使用。升级不需要 SD 卡。仅更新应用，变更分区、引导程序或唤醒模型仍走 USB。原厂固件不能直接走此流程。
+
+## 到货后先在家里操作
+
+1. 完成 [#1–#3](TODO.md) 和 [首次刷机、配网](OPERATIONS.md)。`setup` 一次写入本机 LAN 证书、私钥、管理令牌和网络配置，重启后用 `status` 验证。先在局域网实测一次试运行超时回滚，并保留 USB 救援能力。存量 0.2.0 首次迁移应备份后按 USB 路径处理，避免管理身份丢失。
+2. 家庭 Wi-Fi 下探测正式域名。把 YOUR_DSH_HOST 换成小豆语音服务的域名，不带协议或路径。Windows 使用 curl.exe。
+
+```sh
+curl -i -X POST -d '{}' https://YOUR_DSH_HOST/speaker/ops/v1/report
+```
+
+预期 HTTP 401。若 503，先排查代理、DNS、TLS 证书链和 Nginx 路由，不要关闭证书校验。云端开发环境通过代理曾返回 503，阿里云实例走正式域名成功。探测不使用任何密钥。
+
+3. 在已有阿里云实例的私人交互终端执行下方命令。仅供本人配对时查看，不经聊天、自动化日志或 GitHub 传递。公钥用于验签，单独的运维令牌只允许设备上报和取包。签名私钥留在服务器。
+
+```sh
+sudo python3 -I /opt/speaker-ops/ops.py pair
+```
+
+4. 在本地关闭串口监视器，替换串口和域名，按提示输入公钥和令牌。重启后等待网络和 SNTP 就绪，再查云端状态。与小豆语音配对、设备工具配对相互独立。首次配对无需改变现有 DSH、LX06 或 MCP 模拟器。
+
+```sh
+python tools/speaker.py pair PORT --ops --host YOUR_DSH_HOST
+```
+
+解除运维配对使用 `python tools/speaker.py pair PORT --ops --clear`。未配对不启动上报任务。配对后关掉家庭电脑仍可用。不要将局域网管理接口转发到公网。
+
+## 云端 Codex 的日常操作
+
+仓库根目录，使用已授权的 Workbench CLI，设置环境变量 BOX_INSTANCE 为对应 ECS 实例 ID（默认 cn-shanghai，可用 BOX_REGION 修改）。先核对目标主机及最近的上报时间。查询不需要把任何设备令牌交给 Codex。
+
+```sh
+python tools/cloud_ops.py status
+python tools/cloud_ops.py logs -n 10
+```
+
+直接在服务器终端还可以持续跟踪。以下命令中的 `-f` 只跟踪新上报，Ctrl+C 可退出。
+
+```sh
+sudo python3 -I /opt/speaker-ops/ops.py logs -n 5 -f
+```
+
+- 每条记录有 UTC 接收时间、版本、槽位、随机开机标识 boot、试运行 pending、运行秒数、复位原因、音频前端 afe、会话阶段、服务、麦克风和参考信号峰值、可用堆、丢帧及识别开始计数。interrupts 是 ASR 开始次数，包含正常说话。events 数组记录开机以来的毫秒数和固定事件名。lost 是队列满时丢弃的事件数。不会上报音频、转写、提示词、IP、Wi-Fi 名、密钥或原始串口日志。故障详情仍可能需要 USB。
+- 日常约 30 秒上报一次，发生事件时最短间隔 8 秒，试运行约 5 秒。未收到成功响应时保留批次重试，可能重复。内存暂存 48 条，另有最多 24 条待发送，重启时未传部分会丢失。服务器每次写入时只保留最近 4096 批且不早于 7 天的记录。长时间离线时最后记录会保留到下次上报。没有新时间戳不代表仍然在线。
+- 发布仅通过管理员终端进行，未向模型或公网提供管理命令。服务端见 [部署说明](../server/ops/README.md)。
+
+### 发布一次更新
+
+1. 核对运行槽、待机和供电。使用比设备当前版本更高的三段数字版本，修改 version.txt。示例使用 0.3.1。保持板型、分区和 NVS 兼容。在 ESP-IDF v5.5.2 中构建。测试需要 `tools/init.py` 创建独立测试身份，正式设备凭据不参与编译。
+2. 做完下列本地验证，再决定是否发布。最后一行会实际下发更新。只对已授权的设备操作。
+
+```sh
+python tools/init.py
+idf.py reconfigure
+idf.py build
+python -m esptool --chip esp32s3 image_info build/ai_speaker.bin
+python -m unittest discover -s tests -v
+cc -std=c11 -Wall -Wextra -Werror -I main tests/update_test.c main/update_policy.c -o build/update_test
+./build/update_test
+python tools/cloud_ops.py status
+python tools/cloud_ops.py publish 0.3.1
+```
+
+3. 返回 SHA-256 表示服务器已发布，等待设备拉取。不要把发布成功当成升级完成。120 秒内无设备记录、同版本、降级、上一轮试运行未完成或与上次尝试相同的镜像都会拒绝发布。设备待机且音频健康时才开始。下载中临时暂停唤醒，升级后会重启。清单有效期 24 小时，下载限时约 180 秒。升级不写入运行槽。
+4. 连续查看 `status` 和 `logs`。核对新版本、槽位切换、attempt 与发布摘要相同、pending 为 true、afe 为 true。等开机至少 20 秒，确认网络与音频正常。首次实机升级请现场检查屏幕、触摸、收音和播音。**在新固件启动后 180 秒以内**，用这一轮的 16 位小写十六进制 boot 替换 BOOT_ID，执行确认。
+
+```sh
+python tools/cloud_ops.py confirm BOOT_ID
+python tools/cloud_ops.py status
+```
+
+5. 确认命令只登记本次试运行的确认意图。看到同一 boot、目标版本及 pending 为 false 后才算生效。可再重启复核。若来不及确认，可在家用局域网 `control IP confirm`。不确认时，主循环超时申请回滚。系统卡死可能需要按复位键，由引导程序尝试退回上一有效槽。回滚不恢复 NVS、SD 卡或已执行的操作。
+6. 需要停止分发时执行 `python tools/cloud_ops.py withdraw`。撤回会移除清单和待发确认，已经下载的包不能远程撤销。新版本若已确认，恢复旧代码应重新构建更高版本发布。回退后不重复下发同一摘要，修复并发布新构建。下载途中断网不切槽，网络恢复后可重试。
+
+## 到货后的实测清单
+
+- [ ] 供电稳定，先做局域网 OTA 和回滚。检查 Wi-Fi、语音服务和运维配对重启后都保留。
+- [ ] 云端实时观察唤醒、对话、打断、结束、Wi-Fi 断连与恢复。核对不会出现对话内容，观察空闲内存、音频丢帧及传输期间卡顿。
+- [ ] 播报期间发布，验证等待回到待机。下载中断网，旧版本仍启动，恢复后完成更新。
+- [ ] 第一次远程试运行不确认，验收 180 秒回退、原槽可用和无重试循环。换新构建，确认后重启并复核版本。保存脱敏结果到 #5、#8。
