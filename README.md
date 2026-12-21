@@ -6,6 +6,10 @@
 
 **[到货调试路线与待办](docs/TODO.md)** · [GitHub Issues](https://github.com/polish1020/esp32-ai-speaker/issues) · [开发计划及验收标准](docs/PLAN.md) · [本地会话交接](docs/HANDOFF.md) · [设备管理与恢复](docs/OPERATIONS.md) · [云端工具与模拟器](docs/DEVICE_TOOLS.md)
 
+## 服务器与会话桥接
+
+[服务器交接、迁移和延迟测试](server/README.md) · [私有 DSH 插件](server/dsh-session-bridge) · [小爱适配器](server/lx06) · [微雪双流 TTS](bridge/voice-stream.mjs)
+
 ## 当前能调试什么
 
 | 模块 | 已写入代码 | 真机验收要点 |

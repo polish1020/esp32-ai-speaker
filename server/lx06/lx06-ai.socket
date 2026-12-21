@@ -1,0 +1,11 @@
+[Unit]
+Description=LX06 local text requests (no TCP)
+[Socket]
+ListenStream=/run/lx06-ai.sock
+SocketMode=0600
+SocketUser=lx06
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

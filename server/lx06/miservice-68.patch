@@ -1,0 +1,7 @@
+diff --git a/miservice/miaccount.py b/miservice/miaccount.py
+index e91579c..d0a87e5 100644
+--- a/miservice/miaccount.py
++++ b/miservice/miaccount.py
+@@ -33 +33 @@
+-UA_MIIO = 'iOS-14.4-6.0.103-iPhone12,3--D7744744F7AF32F0544445285880DD63E47D9BE9-8816080-84A3F44E137B71AE-iPhone'
++UA_MIIO = 'iOS-18.5-9.6.603-iPhone12,3--D7744744F7AF32F0544445285880DD63E47D9BE9-8816080-84A3F44E137B71AE-iPhone'

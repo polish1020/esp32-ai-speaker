@@ -40,7 +40,7 @@ python tools/speaker.py panel DEVICE_IP
 
 当前部署复用已有 LX06 私有语音适配器和正在运行的 DSH，通过同一小豆工作区、会话、权限和记忆处理请求。避免两台设备同时提问。持有语音令牌的人可以使用这个会话的能力。仅在可信设备上配对。需要隔离时先在服务端拆分会话。切换到豆包直连后上下文不共享。
 
-本仓库只提供新增的语音网关，复用现有服务器时无需重新安装。再部署要求 Linux、Node 24、systemd、已有 Nginx 站点和 LX06 的 model.py、lx06-ai@.service 及其上游。没有这个私有适配器的环境需自行提供同协议 Unix socket。协议见 [voice.mjs](../bridge/voice.mjs)，每行一个 JSON 对象，发送 question 与 voice，接收 progress、ask 和 id、answer 或 error，追问回复发送 id 与 speech。
+本仓库包含 [DSH 会话桥接、LX06 和迁移说明](../server/README.md)。复用现有服务器时无需重新安装。再部署要求 Linux、Node 24、systemd、已有 Nginx 站点和 LX06 的 model.py、lx06-ai@.service 及其上游。安装适配器时使用 server/lx06 下的 model.py 和 systemd 模板。协议见 [voice.mjs](../bridge/voice.mjs)，每行一个 JSON 对象，发送 question、voice 和 stream，接收 delta、reset、progress、ask 和 id、answer 或 error，追问回复发送 id 与 speech。
 
 1. 在服务器备份原站点和服务文件，检查 [安装脚本](../bridge/deploy/install-voice.sh) 中的路径。将 bridge 内容同步到 /opt/speaker-bridge，保留已有服务配置。在部署目录用 npm ci --omit=dev 安装依赖。用安全方式将 Agent Plan Key 写入 /etc/speaker-bridge/voice-speech.key，root 所有，权限 0600。
 2. 以管理员执行 sh deploy/install-voice.sh。已有 voice.key 会保留。检查 nginx -t 和 systemctl is-active box-voice.socket speaker-voice。只对外发布 WSS，内部 3083 监听回环。网关一次接入一台设备，连接上限 30 分钟。ASR 和 TTS 使用 /api/v3/plan/ 路径，无自动付费端点回退。

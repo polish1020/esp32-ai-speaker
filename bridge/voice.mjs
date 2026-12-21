@@ -4,7 +4,9 @@ import { createServer } from 'node:http'
 import { createConnection } from 'node:net'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { WebSocketServer, WebSocket } from 'ws'
-import { recognition, synthesis, voices } from './voice-volc.mjs'
+import { recognition, voices } from './voice-volc.mjs'
+
+import { SpeechLink } from './voice-stream.mjs'
 
 export const route = '/speaker/voice/v1'
 const ASR = 'conversation.item.input_audio_transcription.'
@@ -21,7 +23,7 @@ export function harness(path, question, handle, fail) {
   socket.setEncoding('utf8')
   socket.setTimeout(310000, error)
   socket.on('error', error).on('close', error)
-  socket.on('connect', () => send({ question, voice: true }))
+  socket.on('connect', () => send({ question, voice: true, stream: true }))
   socket.on('data', chunk => {
     buffer += chunk
     if (buffer.length > 262144) return error()
@@ -30,7 +32,7 @@ export function harness(path, question, handle, fail) {
       try {
         const obj = JSON.parse(buffer.slice(0, pos))
         buffer = buffer.slice(pos + 1)
-        if (obj.error || !(obj.progress || obj.ask || obj.answer)) return error()
+        if (obj.error || !(obj.progress || obj.ask || obj.answer || obj.delta || obj.reset)) return error()
         handle(obj)
         if (obj.answer) close()
       } catch { return error() }
@@ -40,22 +42,26 @@ export function harness(path, question, handle, fail) {
 }
 
 export function conversation({ send, ask, speak, fail }) {
-  let turn, prompt, audio, stopped = false
-  function interrupt() {
+  let turn, prompt, audio, stopped = false, stream
+  function cancelStream() {
+    if (stream) { stream.cancelled = true; stream = undefined }
     audio?.abort()
     audio = undefined
+  }
+  function interrupt() {
+    cancelStream()
     if (!prompt) { turn?.close(); turn = undefined }
   }
-  async function say(text, progress) {
+  async function say(text, progress, batch) {
     if (stopped) return
-    audio?.abort()
+    if (!batch) cancelStream()
     const ctrl = audio = new AbortController()
-    const id = randomUUID()
+    const id = batch?.id ?? randomUUID()
     try {
       const words = clean(text)
       if (!words || words.length > 12000) throw new Error('ANSWER_SIZE')
       send('response.output_text.delta', { response_id: id, delta: words })
-      let end = performance.now(), count = 0
+      let end = batch?.end ?? performance.now(), count = 0
       for await (const pcm of speak(words, ctrl.signal)) {
         // Limit prefetch to ~160 ms. Long stories must not fill the device queue.
         for (let p = 0; p < pcm.length; p += 3840) {
@@ -69,8 +75,36 @@ export function conversation({ send, ask, speak, fail }) {
         }
       }
       if (!count) throw new Error('EMPTY_TTS')
-      if (!ctrl.signal.aborted) send('response.output_audio.done', { response_id: id, progress })
+      if (batch) batch.end = end
+      else if (!ctrl.signal.aborted) send('response.output_audio.done', { response_id: id, progress })
     } catch (e) { if (!ctrl.signal.aborted) fail(e) }
+  }
+  // A final answer contains the whole text. Never replay the part already queued.
+  function enqueue(fragment, final) {
+    if (!stream) {
+      cancelStream()
+      stream = { id: randomUUID(), prefix: '', chain: Promise.resolve() }
+    }
+    const batch = stream
+    if (final && !fragment.startsWith(batch.prefix)) {
+      cancelStream()
+      return void say(fragment, false)
+    }
+    const suffix = final ? fragment.slice(batch.prefix.length) : fragment
+    batch.prefix += suffix
+    if (batch.prefix.length > 12000) return fail(new Error('ANSWER_SIZE'))
+    batch.chain = batch.chain.then(async () => {
+      if (batch.cancelled || stopped) return
+      for (const part of clean(suffix).match(/[\s\S]{1,240}/gu) ?? []) {
+        if (batch.cancelled || stopped) return
+        if (part.trim()) await say(part, false, batch)
+      }
+      if (final && !batch.cancelled && !stopped) {
+        if (!batch.end) return fail(new Error('EMPTY_TTS'))
+        send('response.output_audio.done', { response_id: batch.id, progress:false })
+        if (stream === batch) stream = undefined
+      }
+    }).catch(fail)
   }
   return {
     heard(text, final, first) {
@@ -93,11 +127,17 @@ export function conversation({ send, ask, speak, fail }) {
       }
       const active = turn = ask(text, msg => {
         if (stopped || turn !== active) return
+        if (msg.reset) return cancelStream()
+        if (msg.delta) return enqueue(msg.delta, false)
+        if (msg.progress && stream) return
         if (msg.ask) {
           if (!msg.id) return fail(new Error('ASK_ID'))
           prompt = msg.id
         }
-        if (msg.answer) { prompt = undefined; turn = undefined }
+        if (msg.answer) {
+          prompt = undefined; turn = undefined
+          if (stream || msg.answer.length > 240) return enqueue(msg.answer, true)
+        }
         void say(msg.answer || msg.ask || msg.progress, !!msg.progress)
       }, fail)
     },
@@ -106,7 +146,7 @@ export function conversation({ send, ask, speak, fail }) {
 }
 
 export function gateway({ token, key, path = '/run/box-voice.sock', asr = recognition,
-                          tts = synthesis, dsh = harness }) {
+                          tts, dsh = harness }) {
   if (!/^[0-9a-f]{64}$/.test(token) || !key) throw new Error('Voice configuration missing')
   const auth = Buffer.from('Bearer ' + token)
   const wss = new WebSocketServer({ noServer: true, maxPayload: 2048, perMessageDeflate: false })
@@ -122,6 +162,7 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
   })
   function attach(ws) {
     active = ws
+    const link = tts ? null : new SpeechLink(key)
     let voice = 8, source, ended = false, ready = false, last = Date.now(), credits = 100
     const setup = setTimeout(() => fail(new Error('SETUP')), 11000)
     const life = setTimeout(() => fail(new Error('LIMIT')), 30 * 60 * 1000)
@@ -136,7 +177,7 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
       ended = true
       clearTimeout(setup); clearTimeout(life); clearInterval(watchdog)
       if (active === ws) active = undefined
-      source?.close(); chat.close()
+      source?.close(); chat.close(); link?.close()
     }
     function fail(error) {
       if (ended) return
@@ -147,8 +188,12 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
       ws.close(1011, code)
     }
     const chat = conversation({
-      send, fail, ask: (q, handler, error) => dsh(path, q, handler, error),
-      speak: (text, signal) => tts(key, text, signal, voice)
+      send, fail, ask: (q, handler, error) => {
+        // Re-establish a provider-idled connection while Harness is thinking.
+        link?.warm().catch(()=>{})
+        return dsh(path, q, handler, error)
+      },
+      speak: (text, signal) => tts ? tts(key, text, signal, voice) : link.speak(text, signal, voice)
     })
     ws.on('close', close).on('error', close)
     ws.on('message', (bytes, binary) => {
@@ -160,6 +205,7 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
         if (!source && m.type === 'session.create') {
           voice = m.voice ?? 8
           if (!Number.isInteger(voice) || !voices[voice]) throw new Error('VOICE_ID')
+          link?.warm().catch(()=>{})
           source = asr(key, chat.heard, () => {
             clearTimeout(setup); ready = true; last = Date.now(); send('session.created')
           }, fail)

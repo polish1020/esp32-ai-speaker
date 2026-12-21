@@ -1,0 +1,70 @@
+# 小豆服务端交接
+
+从仓库根目录操作。新会话先看本文和 [微雪配对](../docs/VOICE.md)。更换开发电脑时可以直接克隆仓库跑离线测试。继续使用现有服务器时，不要重复安装、生成新令牌或创建新会话。
+
+## 组件与入口
+
+| 仓库目录 | 当前服务器 | 用途 |
+|---|---|---|
+| [dsh-session-bridge](dsh-session-bridge) | DSH Web profile 的同名私有包 | 在原有 DSH 进程内提交问题并接收增量。设置 → 会话桥接展示信息。插件市场的本机目录仅供本实例使用 |
+| [lx06](lx06) | /opt/lx06-service，lx06.service | 获取小米云转写，对接会话，合成团子 MP3 并通知小爱拉取 |
+| [bridge](../bridge) | /opt/speaker-bridge，speaker-voice.service | 微雪 WSS 音频、流式 ASR、会话对接、PCM 下发。MCP 设备工具使用独立服务 |
+| [main](../main) | BOX V2 固件 | 唤醒、回声消除、采集、字幕、播放与打断 |
+
+已验证的主机环境为 Ubuntu、systemd、Nginx、Node 24、Python 3.14、DSH 0.3.0-rc.4 和 dshmarket 1.88.6。服务器的 DSH 服务名为 dsh-speaker。调整域名、路径、用户或版本时先核对单元配置与插件接口。原 lx06-voice 的命令行补丁已由安装包接替。不要同时加载旧 --patch 与新包。
+
+### 离线验证
+
+```sh
+(cd bridge && npm ci && npm test)
+node --test server/dsh-session-bridge/*.test.mjs
+python3 -m venv .local/lx-check
+.local/lx-check/bin/python -m pip install --require-hashes -r server/lx06/requirements.lock
+(cd server/lx06 && ../../.local/lx-check/bin/python -m unittest discover)
+python3 server/prepare-catalog.py .local/catalog --url https://dsh.example.com
+```
+
+Python 库需与锁文件匹配。Linux 服务上运行守护程序用 -EsB，模拟测试不要设置 LX06_MEDIA_BASE，不需要小米登录。长故事打断测试可在 server/lx06 目录给测试命令加 LX06_STORY_SECONDS=65。
+
+### 本机接口
+
+默认连接 DSH 服务用户的 ~/.lx06-host/voice.sock，权限 0600。保留旧路径以兼容现有绑定。外部适配程序通过受限的 systemd Socket 单元和 [model.py](lx06/model.py) 中继。每个连接一次请求，UTF-8 JSON 行，保持读端和写端打开直至终态。
+
+```json
+{"question":"请用两句话解释彩虹。","stream":true,"voice":false}
+```
+
+- stream 控制可见正文增量。voice 为 false 时走文字模式，不启用语音追问处理。voice 为 true 时按短句缓冲并报告进度。用户输入、思维片段、工具参数和工具结果不会作为正文增量转发。
+- delta 是可追加的正文。遇到 reset 丢弃本次尝试尚未播放的内容。最终 answer 是完整答案，核对前缀后只播剩余部分。error 结束本轮。progress 是短暂提示。收到 ask 和 id 时在同一连接发送匹配的 id 和 speech。断开后取消本轮转发，已经产生的外部操作不保证回滚。
+- 当前只绑定一个 standard 会话，沿用其工作区权限、工具和记忆。并发请求可能得到忙提示。新服务如果需要独立权限或记忆，先另设服务身份和绑定。不要开放 TCP 直通或让客户端随意指定工作区。迁移时 DSH_BRIDGE_HOME 要在插件与两个中继中保持一致，另可设置 DSH_BRIDGE_WORKSPACE 和 DSH_BRIDGE_TITLE。
+- 实时文字来自 agent/assistant-stream，仅处理当前 Agent、请求和尝试的 text-delta。小豆以外的会话保留网页行为。语音模式首句在第 10 字后遇标点或约 34 字时发出，后续片段较长。小爱每段需要完整 MP3，微雪可在同一段合成期间播放 PCM。短答可能直接走最终答案。
+
+### 新服务器部署
+
+1. 先安装 DSH Web 服务并确认 standard 模式可用。用 DSH 运行用户配置模型，不把模型凭据拷入包内。在安全位置备份 profile、原有启动参数和工作区。要沿用旧会话，需私下迁移工作区、DSH 会话存储及 ~/.lx06-host/workspace-session.json 并保持路径相符。新安装无绑定时插件会在首次请求创建会话。不要复制运行时 socket。
+2. 用管理员在仓库根目录执行下列第一条命令，替换示例域名。第二条用实际运行 DSH 的账号执行，dsh 和 pnpm 须在该账号 PATH 内。检查 Web profile 的 package.json 依赖和 dsh.profile.bundles 均包含 dsh-session-bridge。已有其他 bundle 时保留它们。
+
+```sh
+python3 server/prepare-catalog.py /opt/dsh-session-bridge --url https://dsh.example.com
+dsh plugin --profile web add file:/opt/dsh-session-bridge/tarballs/dsh-session-bridge-1.0.0.tgz --ignore-scripts
+```
+
+3. 要让本机市场也可发现，给 dsh-speaker 的 systemd 单元配置 Environment=DSH_MARKET_POLICY=/opt/dsh-session-bridge/policy.json。合并既有策略时只增加 catalogs 条目。当前服务器的私有包和 lockfile 可能引用 /opt/dsh-session-bridge 根目录下的同名 tgz，迁移时保留原包和校验值。升级应提升版本再重新打包。重启 DSH 后检查插件页和设置页，验证本地文件源有一个有效条目。无需上传到 npm 或社区市场。
+4. 复制 server/lx06 内容到 /opt/lx06-service。创建专用系统用户 lx06，准备仅其可读写的 /var/lib/lx06 和 volume 子目录。用虚拟环境 venv 安装锁定依赖。保留第三方许可证。miservice-68.patch 是现有小米客户端的兼容补丁，只在版本一致且确需时对虚拟环境 site-packages 用 patch --dry-run -p1 预检后应用。安装 lx06-ai.socket、lx06-ai@.service 到 /etc/systemd/system，确认中继以 DSH 用户启动。执行 systemctl daemon-reload 和 systemctl enable --now lx06-ai.socket。
+5. 配置 /etc/speaker-bridge/voice-speech.key 为 root 专用 0600 的 Agent Plan 凭据。需要微雪时按照 [语音网关](../docs/VOICE.md) 部署。只用微雪时可以省略小米账号和 LX06 播放服务。需要小爱时编辑 lx06.service 的 LX06_MEDIA_BASE 为实际主机地址，在相应 Nginx 站点 include tuanzi.nginx，先 nginx -t 再 reload。安装单元和 lx06 管理命令，执行 systemctl daemon-reload，首次使用由本人在私有终端执行 lx06 pair 和 lx06 on。
+6. LX06 当前通过 HTTP 下载短时 MP3，随机地址仅保留在内存，最长 35 秒。HTTP 不加密，不能防止沿途监听。新硬件优先测试 HTTPS。小米用户绑定留在私有主机。移除媒体环境变量与 LoadCredential=speech 可回退到系统音色。微雪继续使用 TLS。
+7. 日常检查用 systemctl is-active dsh-speaker lx06 lx06-ai.socket speaker-voice box-voice.socket 和 nginx -t。回退需同时恢复匹配版本的代码、profile、lockfile 和服务设置，再重启涉及的单元。先保留本机备份。不要把带登录链接的日志、完整配置或密钥发到 GitHub。
+
+### 延迟对照
+
+把 bridge/voice-benchmark.mjs 与 server/lx06/benchmark.py 分别放在相应服务目录。使用有权访问该端 socket 的服务用户，在受控环境通过 systemd LoadCredential 提供名为 speech 的凭据，设置 DSH_LIVE_TEST=1 再运行。脚本会写入三个真实问题并消耗两组语音额度，不会让家里音箱出声。两端依次测试。
+
+基准从文字交给 DSH 开始。对每个问题，等待完整答案后发旧 HTTP 请求，同时让新链路用先到的短句合成。微雪取首个 PCM 包，小爱取可供下载的首个完整 MP3。两条路径复用同一次模型生成，首段长度可能不同。结果包括分段和协议的共同影响。单位为毫秒。
+
+| 问题 | 微雪旧 | 微雪新 | 小爱旧 | 小爱新 |
+|---|---:|---:|---:|---:|
+| 雨后彩虹 | 3084 | 2603 | 3529 | 3378 |
+| 弯月 | 3167 | 2777 | 3454 | 3090 |
+| 小兔找星星 | 4649 | 4375 | 4355 | 3565 |
+
+不含前置语音识别、米家轮询、终端下载和实际扬声器延迟。两端各自三次合成使用一条 TTS WebSocket。连接可由服务端关闭，客户端会重新建立。WebSocket 在出音前失败时可退到同一套餐的 HTTP 接口。小爱通过临时地址的取音请求确认下发。微雪硬件仍需到货测量。

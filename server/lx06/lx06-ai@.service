@@ -1,0 +1,21 @@
+[Unit]
+Description=LX06 isolated spoken response
+[Service]
+User=dsh-speaker
+RuntimeDirectory=lx06-ai-%i
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I /opt/lx06-service/model.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=true
+NoNewPrivileges=true
+InaccessiblePaths=/var/lib/lx06 /etc/speaker-bridge
+UMask=0077
+LimitCORE=0
+RuntimeMaxSec=330
+MemoryMax=470M
+TasksMax=60

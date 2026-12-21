@@ -110,3 +110,42 @@ test('BOX WSS authenticates audio and uses '+(selected===undefined?'Tuanzi by de
   assert.equal(calls,1)
 })
 }
+
+test('streaming DSH starts before final text, speaks each suffix once, emits one end',async()=>{
+  const seen=[],synth=[]
+  let feed
+  const c=conversation({
+    send:(type,data)=>seen.push([type,data]),fail:assert.fail,
+    ask:(q,cb)=>{feed=cb;return {close(){}}},
+    async *speak(text){synth.push(text);yield Buffer.alloc(960)}
+  })
+  c.heard('为什么？',true,true)
+  feed({delta:'月亮很远，'})
+  await turn()
+  assert.ok(seen.some(([t])=>t==='response.output_audio.delta'))
+  assert.ok(!seen.some(([t])=>t==='response.output_audio.done'))
+  feed({delta:'所以看起来没有动。'})
+  feed({answer:'月亮很远，所以看起来没有动。抬头看看吧。'})
+  await turn()
+  assert.deepEqual(synth,['月亮很远，','所以看起来没有动。','抬头看看吧。'])
+  assert.equal(seen.filter(([t])=>t==='response.output_audio.done').length,1)
+  c.close()
+})
+
+test('barge-in cancels queued suffix and stale final answer',async()=>{
+  const seen=[],calls=[]
+  const c=conversation({send:(type,data)=>seen.push(data?.delta),fail:assert.fail,
+    ask:(q,cb)=>{calls.push(cb);return {close(){}}},
+    async *speak(text,signal){await turn();if(!signal.aborted)yield Buffer.alloc(960)}
+  })
+  c.heard('请说',true,true)
+  calls[0]({delta:'前文'})
+  calls[0]({delta:'不该读'})
+  await Promise.resolve()
+  c.heard('改口',true,true)
+  calls[0]({answer:'前文不该读'})
+  calls[1]({answer:'新一轮'})
+  await turn();await turn()
+  assert.ok(!seen.includes('不该读')&&!seen.includes('前文不该读')&&seen.includes('新一轮'))
+  c.close()
+})

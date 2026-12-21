@@ -1,0 +1,32 @@
+[Unit]
+Description=XiaoAi LX06 conversational listener
+After=network-online.target lx06-ai.socket
+Wants=network-online.target
+Requires=lx06-ai.socket
+ConditionPathExists=/var/lib/lx06/binding.json
+[Service]
+User=lx06
+Group=lx06
+LoadCredential=speech:/etc/speaker-bridge/voice-speech.key
+Environment=LX06_MEDIA_BASE=http://YOUR_DSH_HOST
+WorkingDirectory=/opt/lx06-service
+ExecStart=/opt/lx06-service/venv/bin/python -EsB /opt/lx06-service/speaker.py listen
+ReadWritePaths=/var/lib/lx06/volume
+ExecStopPost=/opt/lx06-service/venv/bin/python -EsB /opt/lx06-service/speaker.py restore
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+UMask=0077
+LimitCORE=0
+MemoryMax=140M
+Type=notify
+TimeoutStartSec=60
+WatchdogSec=90
+Restart=on-failure
+RestartSec=90
+RestartSteps=4
+RestartMaxDelaySec=15min
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+[ "$(id -u)" = 0 ] || { echo "请使用 sudo lx06"; exit 1; }
+cd /opt/lx06-service
+client() { runuser -u lx06 -- /opt/lx06-service/venv/bin/python -EsB /opt/lx06-service/speaker.py "$1"; }
+case "${1:-status}" in
+ status)
+    client status
+    if systemctl is-active --quiet lx06-pair; then echo '小米授权流程进行中'; fi
+    printf '音箱监听  '; systemctl is-active lx06.service || :
+    systemctl show lx06.service --value -p StatusText
+    printf '模型入口  '; systemctl is-active lx06-ai.socket || : ;;
+ pair)
+    if test -f /var/lib/lx06/binding.json; then echo '已绑定，不重复授权'; exit 0; fi
+    if ! systemctl is-active --quiet lx06-pair.service; then
+        systemd-run --quiet --collect -p User=lx06 -p UMask=0077 -p LimitCORE=0 -p RuntimeMaxSec=395 -p NoNewPrivileges=yes --unit=lx06-pair /opt/lx06-service/venv/bin/python -EsBu /opt/lx06-service/pair.py
+    fi
+    for i in $(seq 1 15); do
+        if test -s /var/lib/lx06/pair.json; then
+            runuser -u lx06 -- python3 -I -c 'import json; d=json.load(open("/var/lib/lx06/pair.json"));print("仅本人使用，请在五分钟内登录",d["loginUrl"],"二维码",d["qr"],sep=chr(10))'
+            exit 0
+        fi
+        sleep 1
+    done
+    echo '请通过 lx06 status 和 journalctl -u lx06-pair 查看授权状态'
+    exit 1 ;;
+ login) if systemctl is-active --quiet lx06.service; then echo '请先执行 lx06 off'; exit 1; fi; client login ;;
+ check|test|wake|pause|simulate) client "$1" ;;
+ on) client check && systemctl enable --now lx06.service ;;
+ off) systemctl disable --now lx06.service ;;
+ *) echo "lx06 status | pair | login | check | simulate | test | pause | wake | on | off"; exit 2 ;;
+esac
