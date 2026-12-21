@@ -1,0 +1,48 @@
+# 微雪小豆语音调试
+
+## 先验证现有服务
+
+在阿里云用模拟音箱经正式域名、TLS、Nginx 和 `/speaker/voice/v1` 发过连续两轮合成提问。豆包 ASR、已有小豆会话和 TTS 均返回了有效结果。开发网络曾收到 503。到家后在家庭 Wi-Fi 先执行无密钥探测，替换 YOUR_DSH_HOST 为域名。
+
+```sh
+curl --http1.1 -i -H "Connection: Upgrade" -H "Upgrade: websocket" https://YOUR_DSH_HOST/speaker/voice/v1
+```
+
+预期 401。遇到 503 先对照 DNS、代理、TLS 和反代日志。不要加 -k。这个入口与 [MCP 设备工具](DEVICE_TOOLS.md) 的 /speaker/v1 分开，测试语音无需停用工具模拟器。
+
+## 首次配对
+
+完成 [V2 备份和首刷](OPERATIONS.md) 后，关闭串口监视器。把 PORT 和 DEVICE_IP 换成真机值。每次 USB 配置后等设备重启，再执行下一条。
+
+```sh
+python tools/speaker.py setup PORT
+python tools/speaker.py pair PORT --voice --host YOUR_DSH_HOST
+python tools/speaker.py status DEVICE_IP
+python tools/speaker.py panel DEVICE_IP
+```
+
+1. setup 的 Key 仅用于直连 Seeduplex。只用小豆可以留空，重新 setup 会覆盖之前的直连 Key。
+2. pair --voice 使用服务器 /etc/speaker-bridge/voice.key 的 64 位十六进制令牌。在自己的安全终端读取后通过隐藏提示粘贴，避免屏幕共享、日志和聊天记录。无需将套餐密钥或 DSH 登录信息写入音箱。当前 NVS 未加密，遗失时请轮换令牌并重启 speaker-voice。
+3. 看到 agent_configured 为 true 后，在本机面板选“小豆 DSH”或点屏幕顶部服务名切换到 agent。轻触中央或说“嗨，乐鑫”，第一次等 Listening 再说。会话中轻触中央结束。长按结束并播放测试音。
+4. 正常说话即可插话。完整指令有“切换到小豆”“切换到豆包”“小豆再见”。切换已配置的服务后重新建立连接。目标未配对会停止并提示。断线后需重新唤醒。
+5. 面板改音色后重新开始会话。也可通过 control 子命令发送 voice=1（Vivi）、voice=8（默认团子 2.0）、voice=7（玲玲姐姐）。设置写在本机，直连模式有独立的声音。解除绑定用 `python tools/speaker.py pair PORT --voice --clear`。
+
+## 到货验收
+
+- 核对 channels 的四路电平和真实 ES7210 接线。静音环境、说话、仅外放分别测。确认参考声道跟随扬声器后再评价 AEC。不要按文本相似度过滤用户追问。
+- 屏幕和语音各启动一次。检查紧跟唤醒词的首字是否丢失。激活后建连期间最多缓存 200 帧（4 秒），记录 dropped 和 max_queue。待机不上传。未覆盖唤醒判定前的语音。
+- 连续问答至少五轮。无人说话时播放十分钟，期望新增转写和自答均为零。asr_starts 是识别开始次数，含正常说话。记录每次测试的前后差值。
+- 讲两分钟故事，第 50、90 秒插话，重复十次。确认停声、旧片段被丢弃、继续使用同一服务。无插话时在播放队列末尾标记后开始算 45 秒空闲。末尾标记不测量 DAC 尾音。对比实际录到的结束时刻。等待任务和播放有独立的 330 秒无活动保护。
+- 在两个服务之间切换，检查旧字幕、声音和工具结果不会串入。检查 Agent 进度、语音追问及回答、云端任务取消与超时。网关中止转发不能保证已经执行的外部操作撤销。实测后再决定是否替代 LX06。
+- 记录说完到识别结束、识别结束到 DSH 回答、TTS 首包、设备开始播放四段延迟。服务端合成支持边收边播。TTS 首包不代表整轮端到端延迟。
+
+## 服务维护
+
+当前部署复用已有 LX06 私有语音适配器和正在运行的 DSH，通过同一小豆工作区、会话、权限和记忆处理请求。避免两台设备同时提问。持有语音令牌的人可以使用这个会话的能力。仅在可信设备上配对。需要隔离时先在服务端拆分会话。切换到豆包直连后上下文不共享。
+
+本仓库只提供新增的语音网关，复用现有服务器时无需重新安装。再部署要求 Linux、Node 24、systemd、已有 Nginx 站点和 LX06 的 model.py、lx06-ai@.service 及其上游。没有这个私有适配器的环境需自行提供同协议 Unix socket。协议见 [voice.mjs](../bridge/voice.mjs)，每行一个 JSON 对象，发送 question 与 voice，接收 progress、ask 和 id、answer 或 error，追问回复发送 id 与 speech。
+
+1. 在服务器备份原站点和服务文件，检查 [安装脚本](../bridge/deploy/install-voice.sh) 中的路径。将 bridge 内容同步到 /opt/speaker-bridge，保留已有服务配置。在部署目录用 npm ci --omit=dev 安装依赖。用安全方式将 Agent Plan Key 写入 /etc/speaker-bridge/voice-speech.key，root 所有，权限 0600。
+2. 以管理员执行 sh deploy/install-voice.sh。已有 voice.key 会保留。检查 nginx -t 和 systemctl is-active box-voice.socket speaker-voice。只对外发布 WSS，内部 3083 监听回环。网关一次接入一台设备，连接上限 30 分钟。ASR 和 TTS 使用 /api/v3/plan/ 路径，无自动付费端点回退。
+3. 离线执行 cd bridge 后运行 npm ci 和 npm test。真实探测可用 voice-probe.mjs，需提供 CREDENTIALS_DIRECTORY 下的 box 和 speech 两个私有文件及参数 wss://YOUR_DSH_HOST。此探测消耗套餐并在共享会话留下数学问题。
+4. 回退时先将设备切回已配好的直连模式，停用 speaker-voice.service 和 box-voice.socket，恢复原 Nginx 站点并检查语法后 reload。不要停止已有 DSH、LX06 或 MCP 服务。

@@ -12,10 +12,12 @@ typedef enum {
     BACKLIGHT,
     VOLUME,
     SELECT,
+    SET_VOICE,
     ONLINE,
     OFFLINE,
     HEARD,
     CAPTION,
+    WORKING,
     SPEECH,
     PLAY_END,
     FAILURE,
@@ -35,6 +37,10 @@ void control_init(void);
 void control_poll(void);
 void publish_status(const session_t *s, int vol, int light, bool sd, const char *ip, bool ready);
 void voice_init(void);
-bool voice_start(uint32_t epoch);
+bool voice_start(uint32_t epoch, provider_t provider);
+bool cloud_configured(provider_t provider);
+extern atomic_int channel_peak[4], agent_voice;
+#define VOICE_COUNT 9
+extern atomic_uint dropped_frames, interruptions, backlog_max;
 void voice_stop(void);
 void test_tone(void);

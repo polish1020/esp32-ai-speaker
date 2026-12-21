@@ -6,6 +6,7 @@ typedef enum { DOUBAO, AGENT } provider_t;
 typedef enum { IDLE, LISTENING, SPEAKING } phase_t;
 typedef struct {
     phase_t phase;
+    bool working;
     provider_t provider;
     uint32_t epoch;
     int64_t active_ms;

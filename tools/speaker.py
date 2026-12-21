@@ -21,7 +21,7 @@ LOCAL = ROOT / ".local"
 def setup(port):
     ssid = input("2.4 GHz Wi-Fi SSID: ")
     password = getpass.getpass("Wi-Fi password: ")
-    key = getpass.getpass("Volcengine X-Api-Key (blank disables cloud): ").strip()
+    key = getpass.getpass("Volcengine X-Api-Key (blank disables direct Seeduplex): ").strip()
     if not (1 <= len(ssid.encode()) <= 32 and 8 <= len(password.encode()) <= 63
             and len(key.encode()) < 192):
         raise ValueError("Check the SSID, password and API key lengths.")
@@ -30,14 +30,15 @@ def setup(port):
     provision(port, line)
 
 
-def pair(port, host, clear):
+def pair(port, host, clear, voice=False):
     host = "" if clear else host.strip().lower()
     if not clear and not re.fullmatch(r"[a-z0-9.-]{1,119}", host):
         raise ValueError("Pass --host with the server hostname only.")
-    key = "" if clear else getpass.getpass("Device token (64 hex): ").strip()
+    key = "" if clear else getpass.getpass("Voice token (64 hex): " if voice else "Device token (64 hex): ").strip()
     if not clear and not re.fullmatch(r"[0-9a-f]{64}", key):
         raise ValueError("Expected a hostname and 64 lowercase hex digits.")
-    provision(port, json.dumps(dict(toolhost=host, toolkey=key)).encode())
+    fields = dict(voicehost=host, voicekey=key) if voice else dict(toolhost=host, toolkey=key)
+    provision(port, json.dumps(fields).encode())
 
 
 def provision(port, line):
@@ -60,6 +61,8 @@ def provision(port, line):
 
 def valid_command(command):
     if command in ("stop", "doubao", "agent", "tone", "confirm"):
+        return True
+    if re.fullmatch(r"voice=[0-8]",command):
         return True
     match = re.fullmatch(r"(brightness|volume)=([0-9]{1,3})", command)
     return bool(match and (5 if match[1] == "brightness" else 0) <= int(match[2]) <= 100)
@@ -162,6 +165,7 @@ def main():
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("setup").add_argument("port")
     pairing = sub.add_parser("pair")
+    pairing.add_argument("--voice", action="store_true", help="Pair the separate DSH voice endpoint")
     pairing.add_argument("port")
     pairing.add_argument("--host", default="")
     pairing.add_argument("--clear", action="store_true")
@@ -176,7 +180,7 @@ def main():
     if args.action == "setup":
         return setup(args.port)
     if args.action == "pair":
-        return pair(args.port, args.host, args.clear)
+        return pair(args.port, args.host, args.clear, args.voice)
     dev = Speaker(args.ip)
     if args.action == "panel":
         return panel(dev, args.port)
@@ -185,7 +189,7 @@ def main():
         print(json.dumps(status, indent=2))
     elif args.action == "control":
         if not valid_command(args.command):
-            parser.error("Expected tone, stop, doubao, agent, confirm, volume=0..100 or brightness=5..100")
+            parser.error("Expected tone, stop, doubao, agent, confirm, voice=0..8, volume=0..100 or brightness=5..100")
         print(dev.request("control", args.command.encode()))
     elif args.action == "ota":
         if status["state"] != "Idle" or status["pending"]:

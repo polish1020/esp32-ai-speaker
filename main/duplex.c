@@ -17,14 +17,17 @@ static const char open_session[] =
     "\"audio\":{\"input\":{\"format\":{\"type\":\"pcm\",\"rate\":16000}},"
     "\"output\":{\"format\":{\"type\":\"pcm_s16le\",\"rate\":24000},"
     "\"voice\":\"zh_female_vv_jupiter_bigtts\"}}}}";
-static char header[224];
+static char header[224], agent_header[128], agent_url[180];
+static const char *failure_reason;
 static atomic_bool joined, failed;
 static char *wire;
 static size_t used;
 static char caption[128], current_id[128], skipped[128];
 static bool speaking_over;
 
-bool cloud_configured(void) { return header[0] != 0; }
+bool cloud_configured(provider_t provider) {
+    return provider == AGENT ? agent_header[0] != 0 : header[0] != 0;
+}
 
 static void emit(uint32_t epoch, event_kind_t kind, const char *text) {
     speaker_event_t event = {.kind = kind, .epoch = epoch};
@@ -63,20 +66,30 @@ static void receive_event(uint32_t epoch) {
     cJSON *obj = cJSON_Parse(wire);
     const char *type = field(obj, "type"), *delta = field(obj, "delta"),
                *id = field(obj, "response_id");
-    if (!type || !strcmp(type, "error"))
+    if (!type || !strcmp(type, "error")) {
+        const char *reason = field(obj, "code");
+        if (reason && !strcmp(reason, "PLAN_DISABLED"))
+            failure_reason = "Agent Plan speech disabled";
+        else if (reason && !strcmp(reason, "HARNESS"))
+            failure_reason = "Harness unavailable";
         failed = true;
-    else if (!strcmp(type, "session.created")) {
+    } else if (!strcmp(type, "agent.working")) {
+        emit(epoch, WORKING, NULL);
+    } else if (!strcmp(type, "session.created")) {
         joined = true;
         emit(epoch, CAPTION, "Listening");
     } else if (!strcmp(type, ASR "started")) {
         speaking_over = true;
+        ++interruptions;
         strlcpy(skipped, current_id, sizeof skipped);
         cut_audio();
         caption[0] = 0;
         emit(epoch, PLAY_END, NULL);
-    } else if (!strcmp(type, ASR "delta"))
+    } else if (!strcmp(type, ASR "delta")) {
+        if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(obj, "replace")))
+            caption[0] = 0;
         append_text(epoch, delta);
-    else if (!strcmp(type, ASR "completed") || !strcmp(type, ASR "failed")) {
+    } else if (!strcmp(type, ASR "completed") || !strcmp(type, ASR "failed")) {
         speaking_over = false;
         const char *text = field(obj, "transcript");
         if (!text)
@@ -92,9 +105,12 @@ static void receive_event(uint32_t epoch) {
         else if (!strcmp(type, "response.output_audio.delta")) {
             if (delta && *delta && !play_delta(epoch, delta))
                 failed = true;
-        } else if (!strcmp(type, "response.output_audio.done"))
-            finish_audio(epoch);
-        else if (!strcmp(type, "session.closed"))
+        } else if (!strcmp(type, "response.output_audio.done")) {
+            caption[0] = 0;
+            if (!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(obj, "progress")) &&
+                !finish_audio(epoch))
+                failed = true;
+        } else if (!strcmp(type, "session.closed"))
             failed = true;
     }
     cJSON_Delete(obj);
@@ -133,9 +149,13 @@ static bool send_text(esp_websocket_client_handle_t ws, const char *text) {
 }
 
 static void run_session(uint32_t epoch) {
+    bool agent = active_provider == AGENT;
+    if (live != epoch)
+        return;
+    failure_reason = agent ? "Check Agent connection / token" : "Check Doubao connection / key";
     esp_websocket_client_config_t cfg = {
-        .uri = "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue",
-        .headers = header,
+        .uri = agent ? agent_url : "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue",
+        .headers = agent ? agent_header : header,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .disable_auto_reconnect = true,
         .buffer_size = 4096,
@@ -152,11 +172,13 @@ static void run_session(uint32_t epoch) {
     esp_websocket_register_events(ws, WEBSOCKET_EVENT_ANY, on_ws, (void *)(uintptr_t)epoch);
     if (esp_websocket_client_start(ws) != ESP_OK)
         goto done;
+    char create[80];
+    snprintf(create, sizeof create, "{\"type\":\"session.create\",\"voice\":%d}", (int)agent_voice);
     int64_t deadline = now_ms() + 12000;
     bool sent = false;
     while (live == epoch && !failed && !joined && now_ms() < deadline) {
         if (!sent && esp_websocket_client_is_connected(ws)) {
-            if (!send_text(ws, open_session))
+            if (!send_text(ws, agent ? create : open_session))
                 break;
             sent = true;
         }
@@ -179,9 +201,9 @@ static void run_session(uint32_t epoch) {
             vTaskDelay(pdMS_TO_TICKS(wait));
         if (live != epoch || !send_text(ws, msg))
             break;
-        next += 20;
+        next += uxQueueMessagesWaiting(upstream) > 3 ? 16 : 20;
         if (next < now_ms())
-            next = now_ms() + 20;
+            next = now_ms() + (uxQueueMessagesWaiting(upstream) > 3 ? 16 : 20);
     }
     if (esp_websocket_client_is_connected(ws)) {
         send_text(ws, "{\"type\":\"session.close\"}");
@@ -200,7 +222,7 @@ static void worker(void *arg) {
         }
         run_session(epoch);
         if (live == epoch) {
-            emit(epoch, FAILURE, "Cloud session ended");
+            emit(epoch, FAILURE, failure_reason);
             while (live == epoch)
                 vTaskDelay(pdMS_TO_TICKS(50));
         }
@@ -213,14 +235,19 @@ void duplex_init(void) {
         return;
     char api[192] = {0};
     size_t n = sizeof api;
-    esp_err_t result = nvs_get_str(h, "key", api, &n);
+    if (nvs_get_str(h, "key", api, &n) == ESP_OK && api[0])
+        snprintf(header, sizeof header, "X-Api-Key: %s\r\n", api);
+    char host[120], token[65];
+    size_t hn = sizeof host, tn = sizeof token;
+    if (nvs_get_str(h, "voicehost", host, &hn) == ESP_OK && host[0] &&
+        nvs_get_str(h, "voicekey", token, &tn) == ESP_OK && strlen(token) == 64) {
+        snprintf(agent_url, sizeof agent_url, "wss://%s/speaker/voice/v1", host);
+        snprintf(agent_header, sizeof agent_header, "Authorization: Bearer %s\r\n", token);
+    }
     nvs_close(h);
-    if (result != ESP_OK || !api[0])
+    if (!header[0] && !agent_header[0])
         return;
     wire = heap_caps_malloc(MAX_MESSAGE, MALLOC_CAP_SPIRAM);
-    if (!wire)
-        return;
-    snprintf(header, sizeof header, "X-Api-Key: %s\r\n", api);
-    if (xTaskCreate(worker, "duplex", 8192, NULL, 5, NULL) != pdPASS)
-        header[0] = 0;
+    if (!wire || xTaskCreate(worker, "duplex", 8192, NULL, 5, NULL) != pdPASS)
+        header[0] = agent_header[0] = 0;
 }

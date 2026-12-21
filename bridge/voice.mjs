@@ -1,0 +1,180 @@
+// One authenticated BOX, one active speech session. Only finalized ASR can call Harness.
+import { timingSafeEqual, randomUUID } from 'node:crypto'
+import { createServer } from 'node:http'
+import { createConnection } from 'node:net'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { WebSocketServer, WebSocket } from 'ws'
+import { recognition, synthesis, voices } from './voice-volc.mjs'
+
+export const route = '/speaker/voice/v1'
+const ASR = 'conversation.item.input_audio_transcription.'
+const local = /^(切换到(豆包|我的助手|小豆)|小豆再见|结束对话|音量调高|音量调低|屏幕调亮|屏幕调暗)[。！？?!]?$/
+const clean = text => text.replace(/[#*_~`]/g, '').replace(/\s+/g, ' ').trim()
+
+// Same request and continuation envelopes as the existing LX06 Unix bridge.
+export function harness(path, question, handle, fail) {
+  let buffer = '', finished = false
+  const socket = createConnection(path)
+  const close = () => { finished = true; socket.destroy() }
+  const error = () => { if (!finished) { close(); fail(new Error('HARNESS')) } }
+  function send(value) { socket.write(JSON.stringify(value) + '\n') }
+  socket.setEncoding('utf8')
+  socket.setTimeout(310000, error)
+  socket.on('error', error).on('close', error)
+  socket.on('connect', () => send({ question, voice: true }))
+  socket.on('data', chunk => {
+    buffer += chunk
+    if (buffer.length > 262144) return error()
+    while (!finished && buffer.includes('\n')) {
+      const pos = buffer.indexOf('\n')
+      try {
+        const obj = JSON.parse(buffer.slice(0, pos))
+        buffer = buffer.slice(pos + 1)
+        if (obj.error || !(obj.progress || obj.ask || obj.answer)) return error()
+        handle(obj)
+        if (obj.answer) close()
+      } catch { return error() }
+    }
+  })
+  return { close, reply: (id, speech) => send({ id, speech }) }
+}
+
+export function conversation({ send, ask, speak, fail }) {
+  let turn, prompt, audio, stopped = false
+  function interrupt() {
+    audio?.abort()
+    audio = undefined
+    if (!prompt) { turn?.close(); turn = undefined }
+  }
+  async function say(text, progress) {
+    if (stopped) return
+    audio?.abort()
+    const ctrl = audio = new AbortController()
+    const id = randomUUID()
+    try {
+      const words = clean(text)
+      if (!words || words.length > 12000) throw new Error('ANSWER_SIZE')
+      send('response.output_text.delta', { response_id: id, delta: words })
+      let end = performance.now(), count = 0
+      for await (const pcm of speak(words, ctrl.signal)) {
+        // Limit prefetch to ~160 ms. Long stories must not fill the device queue.
+        for (let p = 0; p < pcm.length; p += 3840) {
+          const part = pcm.subarray(p, p + 3840)
+          const wait = end - performance.now() - 160
+          if (wait > 0) await sleep(wait, undefined, { signal: ctrl.signal })
+          if (ctrl.signal.aborted) return
+          send('response.output_audio.delta', { response_id: id, delta: part.toString('base64') })
+          end = Math.max(end, performance.now()) + part.length / 48
+          count += part.length
+        }
+      }
+      if (!count) throw new Error('EMPTY_TTS')
+      if (!ctrl.signal.aborted) send('response.output_audio.done', { response_id: id, progress })
+    } catch (e) { if (!ctrl.signal.aborted) fail(e) }
+  }
+  return {
+    heard(text, final, first) {
+      if (stopped) return
+      if (first) { interrupt(); send(ASR + 'started') }
+      if (!final) return send(ASR + 'delta', { delta: text, replace: true })
+      send(ASR + 'completed', { transcript: text })
+      if (local.test(text)) {
+        prompt = undefined
+        interrupt()
+        return
+      }
+      if (text.length > 4000) return fail(new Error('QUESTION_SIZE'))
+      send('agent.working')
+      if (prompt) {
+        const id = prompt
+        prompt = undefined
+        turn.reply(id, text)
+        return
+      }
+      const active = turn = ask(text, msg => {
+        if (stopped || turn !== active) return
+        if (msg.ask) {
+          if (!msg.id) return fail(new Error('ASK_ID'))
+          prompt = msg.id
+        }
+        if (msg.answer) { prompt = undefined; turn = undefined }
+        void say(msg.answer || msg.ask || msg.progress, !!msg.progress)
+      }, fail)
+    },
+    close() { stopped = true; prompt = undefined; interrupt() }
+  }
+}
+
+export function gateway({ token, key, path = '/run/box-voice.sock', asr = recognition,
+                          tts = synthesis, dsh = harness }) {
+  if (!/^[0-9a-f]{64}$/.test(token) || !key) throw new Error('Voice configuration missing')
+  const auth = Buffer.from('Bearer ' + token)
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 2048, perMessageDeflate: false })
+  const http = createServer((req, res) => res.writeHead(404).end())
+  let active
+  http.on('upgrade', (req, socket, head) => {
+    const got = Buffer.from(req.headers.authorization ?? '')
+    const reject = code => socket.end('HTTP/1.1 ' + code + ' Rejected\r\nConnection: close\r\n\r\n')
+    if (req.url !== route || req.headers.origin !== undefined || got.length !== auth.length ||
+        !timingSafeEqual(got, auth)) return reject(401)
+    if (active) return reject(409)
+    wss.handleUpgrade(req, socket, head, attach)
+  })
+  function attach(ws) {
+    active = ws
+    let voice = 8, source, ended = false, ready = false, last = Date.now(), credits = 100
+    const setup = setTimeout(() => fail(new Error('SETUP')), 11000)
+    const life = setTimeout(() => fail(new Error('LIMIT')), 30 * 60 * 1000)
+    const watchdog = setInterval(() => { if (Date.now() - last > 15000) ws.terminate() }, 5000)
+    function send(type, data) {
+      if (ended || ws.readyState !== WebSocket.OPEN) return
+      if (ws.bufferedAmount > 128000) return ws.terminate()
+      ws.send(JSON.stringify({ type, ...data }))
+    }
+    function close() {
+      if (ended) return
+      ended = true
+      clearTimeout(setup); clearTimeout(life); clearInterval(watchdog)
+      if (active === ws) active = undefined
+      source?.close(); chat.close()
+    }
+    function fail(error) {
+      if (ended) return
+      const code = ['PLAN_DISABLED','HARNESS','SPEECH_DENIED','ASR_CLOSED','LIMIT']
+        .includes(error.message) ? error.message : 'VOICE_ERROR'
+      send('error', { code })
+      close()
+      ws.close(1011, code)
+    }
+    const chat = conversation({
+      send, fail, ask: (q, handler, error) => dsh(path, q, handler, error),
+      speak: (text, signal) => tts(key, text, signal, voice)
+    })
+    ws.on('close', close).on('error', close)
+    ws.on('message', (bytes, binary) => {
+      if (ended) return
+      try {
+        if (binary) throw new Error('FRAME')
+        const m = JSON.parse(bytes)
+        if (m.type === 'session.close') { close(); return ws.close() }
+        if (!source && m.type === 'session.create') {
+          voice = m.voice ?? 8
+          if (!Number.isInteger(voice) || !voices[voice]) throw new Error('VOICE_ID')
+          source = asr(key, chat.heard, () => {
+            clearTimeout(setup); ready = true; last = Date.now(); send('session.created')
+          }, fail)
+          return
+        }
+        if (!ready || m.type !== 'input_audio_buffer.append' ||
+            typeof m.audio !== 'string' || m.audio.length !== 856) throw new Error('FRAME')
+        const pcm = Buffer.from(m.audio, 'base64')
+        const now = Date.now()
+        credits = Math.min(100, credits + (now - last) / 18) - 1
+        last = now
+        if (pcm.length !== 640 || credits < 0) throw new Error('RATE')
+        source.feed(pcm)
+      } catch (e) { fail(e) }
+    })
+  }
+  return http
+}

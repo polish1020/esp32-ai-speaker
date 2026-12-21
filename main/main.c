@@ -10,6 +10,7 @@
 #include <time.h>
 
 QueueHandle_t events;
+atomic_int agent_voice = 8;
 static session_t session;
 static nvs_handle_t prefs;
 static bool sd, ready;
@@ -44,8 +45,8 @@ static lv_obj_t *label(int y, uint32_t color, const lv_font_t *font) {
 }
 
 static void tap(lv_event_t *ev) {
-    if (session.provider == AGENT && lv_event_get_code(ev) == LV_EVENT_SHORT_CLICKED)
-        post((speaker_event_t){.kind = SELECT, .value = DOUBAO});
+    if (lv_event_get_target(ev) == service)
+        post((speaker_event_t){.kind = SELECT, .value = session.provider == AGENT ? DOUBAO : AGENT});
     else if (lv_event_get_code(ev) == LV_EVENT_SHORT_CLICKED)
         post((speaker_event_t){.kind = session.phase == IDLE ? WAKE : STOP});
     else
@@ -60,6 +61,9 @@ static void draw_face(void) {
     lv_obj_add_event_cb(face, tap, LV_EVENT_SHORT_CLICKED, NULL);
     lv_obj_add_event_cb(face, tap, LV_EVENT_LONG_PRESSED, NULL);
     service = label(-123, 0x77e8cb, &lv_font_montserrat_18);
+    lv_obj_add_flag(service, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(service, 12);
+    lv_obj_add_event_cb(service, tap, LV_EVENT_SHORT_CLICKED, NULL);
     clock_label = label(-66, 0xf4f8fa, &lv_font_montserrat_48);
     date_label = label(-23, 0x9daec0, &lv_font_montserrat_14);
     meter = lv_bar_create(face);
@@ -122,12 +126,12 @@ static void handle(speaker_event_t e) {
             message("Mic not ready");
             break;
         }
-        if (session.provider == AGENT) {
-            message("Agent unavailable / Tap for Doubao");
+        if (!cloud_configured(session.provider)) {
+            message(session.provider == AGENT ? "Pair Agent over USB" : "Set Doubao key over USB");
             break;
         }
         session_listen(&session, now_ms());
-        if (!voice_start(session.epoch)) {
+        if (!voice_start(session.epoch, session.provider)) {
             session_stop(&session);
             message("Check WiFi, time or API key");
         } else
@@ -150,13 +154,28 @@ static void handle(speaker_event_t e) {
         if (set_level(e.kind, e.value))
             message("Setting failed");
         break;
+    case SET_VOICE:
+        if (e.value >= 0 && e.value < VOICE_COUNT && save("agentvoice", e.value)) {
+            agent_voice = e.value;
+            message("Voice saved for next session");
+        } else
+            message("Voice setting failed");
+        break;
     case SELECT:
         if (session.provider != e.value) {
+            bool resume = session.phase != IDLE;
+            if (!cloud_configured(e.value)) {
+                stop();
+                message(e.value == AGENT ? "Pair Agent over USB" : "Set Doubao key over USB");
+                break;
+            }
             voice_stop();
             device_tools_cancel();
             session_switch(&session, e.value);
             save("service", e.value);
-            message(e.value == AGENT ? "Agent not configured" : "Doubao");
+            message(e.value == AGENT ? "Agent" : "Doubao");
+            if (resume)
+                handle((speaker_event_t){.kind = WAKE});
         }
         break;
     case ONLINE:
@@ -200,10 +219,15 @@ static void handle(speaker_event_t e) {
         message(e.text);
         session.active_ms = now_ms();
         break;
+    case WORKING:
+        session.working = true;
+        session.active_ms = now_ms();
+        break;
     case SPEECH:
         session_reply(&session, e.epoch, now_ms());
         break;
     case PLAY_END:
+        session.working = false;
         session.phase = LISTENING;
         session.active_ms = now_ms();
         break;
@@ -251,16 +275,18 @@ static void tick(void) {
                           phase_name(session.phase));
     lv_label_set_text_fmt(network, "%s   %s", address, sd ? "SD" : "");
     if (now_ms() > message_end)
-        lv_label_set_text(detail, session.provider == AGENT ? "Agent unavailable / Tap for Doubao"
-                                  : ready ? "Hi Le Xin / Tap to talk\nHold for speaker test"
-                                          : "Starting audio");
+        lv_label_set_text(detail, session.working ? "Working..."
+                                  : ready         ? "Hi Le Xin / Tap to talk\nHold for speaker test"
+                                                  : "Starting audio");
     publish_status(&session, volume, brightness, sd, address, ready);
 }
 
 void app_main(void) {
     ESP_ERROR_CHECK(nvs_flash_init());
     ESP_ERROR_CHECK(nvs_open("prefs", NVS_READWRITE, &prefs));
-    uint8_t selected = 0;
+    uint8_t selected = 0, choice = 0;
+    if (nvs_get_u8(prefs, "agentvoice", &choice) == ESP_OK && choice < VOICE_COUNT)
+        agent_voice = choice;
     nvs_get_u8(prefs, "vol", &volume);
     nvs_get_u8(prefs, "light", &brightness);
     nvs_get_u8(prefs, "service", &selected);

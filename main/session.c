@@ -2,12 +2,14 @@
 #include <string.h>
 
 void session_listen(session_t *s, int64_t now) {
+    s->working = false;
     ++s->epoch;
     s->phase = LISTENING;
     s->active_ms = now;
 }
 
 void session_stop(session_t *s) {
+    s->working = false;
     ++s->epoch;
     s->phase = IDLE;
 }
@@ -28,7 +30,9 @@ bool session_reply(session_t *s, uint32_t epoch, int64_t now) {
 }
 
 bool session_expire(session_t *s, int64_t now) {
-    if (s->phase == IDLE || now - s->active_ms < 30000)
+    // Only silence counts toward idle expiry. Bound abandoned streams separately.
+    if (s->phase == IDLE ||
+        now - s->active_ms < ((s->working || s->phase == SPEAKING) ? 330000 : 45000))
         return false;
     session_stop(s);
     return true;
@@ -40,21 +44,28 @@ const char *phase_name(phase_t p) {
 
 const char *provider_name(provider_t p) { return p == DOUBAO ? "doubao" : "agent"; }
 
+static bool ending(const char *suffix) {
+    return !*suffix || !strcmp(suffix, "。") || !strcmp(suffix, "！") || !strcmp(suffix, "？") ||
+           !strcmp(suffix, "!") || !strcmp(suffix, "?");
+}
+
 int local_switch(const char *text) {
-    const char *phrases[] = {"切换到豆包", "切换到我的助手"};
-    for (int i = 0; i < 2; ++i) {
+    const char *phrases[] = {"切换到豆包", "切换到我的助手", "切换到小豆"};
+    for (int i = 0; i < 3; ++i) {
         size_t len = strlen(phrases[i]);
-        if (strncmp(text, phrases[i], len) == 0 && (!text[len] || strcmp(text + len, "。") == 0))
-            return i;
+        if (strncmp(text, phrases[i], len) == 0 && ending(text + len))
+            return i ? AGENT : DOUBAO;
     }
     return -1;
 }
 
 device_action_t local_action(const char *text) {
+    if (!strncmp(text, "小豆再见", strlen("小豆再见")) && ending(text + strlen("小豆再见")))
+        return END_CHAT;
     static const char *commands[] = {"结束对话", "音量调高", "音量调低", "屏幕调亮", "屏幕调暗"};
     for (unsigned i = 0; i < sizeof commands / sizeof commands[0]; ++i) {
         size_t n = strlen(commands[i]);
-        if (!strncmp(text, commands[i], n) && (!text[n] || !strcmp(text + n, "。")))
+        if (!strncmp(text, commands[i], n) && ending(text + n))
             return (device_action_t)(i + 1);
     }
     return NO_ACTION;

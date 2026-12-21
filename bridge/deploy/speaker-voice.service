@@ -1,0 +1,25 @@
+[Unit]
+Description=Authenticated BOX voice gateway
+After=network-online.target box-voice.socket
+Requires=box-voice.socket
+[Service]
+User=speaker-voice
+WorkingDirectory=/opt/speaker-bridge
+LoadCredential=box:/etc/speaker-bridge/voice.key
+LoadCredential=speech:/etc/speaker-bridge/voice-speech.key
+ExecStart=/opt/dsh-speaker/node/bin/node voice-server.mjs
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+InaccessiblePaths=/var/lib/lx06 /var/lib/dsh-speaker
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+MemoryMax=160M
+TasksMax=48
+LimitCORE=0
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target

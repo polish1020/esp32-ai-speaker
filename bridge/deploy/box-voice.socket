@@ -1,0 +1,11 @@
+[Unit]
+Description=BOX private access to the existing XiaoDou voice relay
+[Socket]
+ListenStream=/run/box-voice.sock
+SocketMode=0600
+SocketUser=speaker-voice
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

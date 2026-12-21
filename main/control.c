@@ -20,7 +20,7 @@ extern const uint8_t cert[] asm("_binary_device_crt_start");
 extern const uint8_t key[] asm("_binary_device_key_start");
 static QueueHandle_t status_q;
 typedef struct {
-    char body[512];
+    char body[768];
 } snapshot_t;
 static atomic_bool pending, audio_ready;
 static int64_t rollback_at;
@@ -56,8 +56,11 @@ static bool provision(const char *line) {
     const char *pw = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "password"));
     const char *api = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "key"));
     bool ok = false;
-    const char *host = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "toolhost"));
-    const char *key = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "toolkey"));
+    bool voice = cJSON_HasObjectItem(root, "voicehost");
+    const char *host_name = voice ? "voicehost" : "toolhost";
+    const char *key_name = voice ? "voicekey" : "toolkey";
+    const char *host = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, host_name));
+    const char *key = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, key_name));
     if (host && key) {
         bool clear = !host[0] && !key[0];
         bool valid = host[0] && strlen(host) < 120 &&
@@ -65,8 +68,8 @@ static bool provision(const char *line) {
                      strlen(key) == 64 && strspn(key, "0123456789abcdef") == 64;
         nvs_handle_t h;
         if ((clear || valid) && nvs_open("network", NVS_READWRITE, &h) == ESP_OK) {
-            ok = nvs_set_str(h, "toolhost", host) == ESP_OK &&
-                 nvs_set_str(h, "toolkey", key) == ESP_OK && nvs_commit(h) == ESP_OK;
+            ok = nvs_set_str(h, host_name, host) == ESP_OK && nvs_set_str(h, key_name, key) == ESP_OK &&
+                 nvs_commit(h) == ESP_OK;
             nvs_close(h);
         }
     } else if (ssid && pw && api && strlen(ssid) && strlen(ssid) <= 32 && strlen(pw) >= 8 &&
@@ -114,11 +117,17 @@ void publish_status(const session_t *s, int vol, int light, bool sd, const char 
              "{\"board\":\"1.85C-BOX-V2\",\"version\":\"%s\",\"slot\":\"%s\","
              "\"pending\":%s,\"ip\":\"%s\",\"volume\":%d,\"brightness\":%d,"
              "\"provider\":\"%s\",\"state\":\"%s\",\"mic_peak\":%d,\"ref_peak\":%d,"
-             "\"afe\":%s,\"sd\":%s,\"heap\":%u,\"uptime\":%u}",
+             "\"channels\":[%d,%d,%d,%d],\"dropped\":%u,\"max_queue\":%u,\"asr_starts\":%u,"
+             "\"agent_voice\":%d,\"agent_configured\":%s,\"working\":%s,\"afe\":%s,\"sd\":%s,\"heap\":%"
+             "u,\"uptime\":%u}",
              esp_app_get_description()->version, esp_ota_get_running_partition()->label,
              pending ? "true" : "false", ip, vol, light, provider_name(s->provider),
-             phase_name(s->phase), (int)mic_peak, (int)ref_peak, ready ? "true" : "false",
-             sd ? "true" : "false", (unsigned)esp_get_free_heap_size(), (unsigned)(now_ms() / 1000));
+             phase_name(s->phase), (int)mic_peak, (int)ref_peak, (int)channel_peak[0],
+             (int)channel_peak[1], (int)channel_peak[2], (int)channel_peak[3], (unsigned)dropped_frames,
+             (unsigned)backlog_max, (unsigned)interruptions, (int)agent_voice,
+             cloud_configured(AGENT) ? "true" : "false", s->working ? "true" : "false",
+             ready ? "true" : "false", sd ? "true" : "false", (unsigned)esp_get_free_heap_size(),
+             (unsigned)(now_ms() / 1000));
     xQueueOverwrite(status_q, &snap);
 }
 
@@ -183,7 +192,9 @@ static esp_err_t command(httpd_req_t *r) {
             return reject(r, "Bad setting");
         *eq = 0;
         ev.value = atoi(eq + 1);
-        if (!strcmp(buf, "volume"))
+        if (!strcmp(buf, "voice") && ev.value < VOICE_COUNT)
+            ev.kind = SET_VOICE;
+        else if (!strcmp(buf, "volume"))
             ev.kind = VOLUME;
         else if (!strcmp(buf, "brightness") && ev.value >= 5)
             ev.kind = BACKLIGHT;

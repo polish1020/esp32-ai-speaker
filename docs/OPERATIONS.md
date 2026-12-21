@@ -42,7 +42,7 @@ idf.py -p PORT flash monitor
 python tools/speaker.py setup PORT
 ```
 
-配置通过 USB 发送，收到 SETUP_OK 后重启。Wi-Fi 使用 WPA2 或兼容模式，SSID 至多 32 字节，密码 8–63 字节。Key 取自火山引擎已开通 Seeduplex 的账号，输入为空时不连接语音服务。更换网络也使用此命令。出现 Offline 时检查路由器 2.4 GHz、密码及客户端隔离。时间未同步时检查 NTP 和 DNS。
+配置通过 USB 发送，收到 SETUP_OK 后重启。Wi-Fi 使用 WPA2 或兼容模式，SSID 至多 32 字节，密码 8–63 字节。Key 取自火山引擎已开通 Seeduplex 的账号，输入为空时仅关闭 Seeduplex。使用 [小豆 DSH](VOICE.md) 另行配对。更换网络也使用此命令。出现 Offline 时检查路由器 2.4 GHz、密码及客户端隔离。时间未同步时检查 NTP 和 DNS。
 
 ## 同一局域网管理
 
@@ -59,7 +59,7 @@ python tools/speaker.py control IP doubao
 ```
 
 - `GET /api/status` 返回版本、应用槽、试运行状态、IP、设备设置、会话状态、音频峰值、AFE 就绪标记、SD 挂载状态、堆内存和运行时间。设备每半秒更新快照。
-- `POST /api/control` 接收一条文本指令。除上述命令外还有 `agent` 和 `confirm`。收到 queued 表示进入队列，随后检查实际状态。
+- `POST /api/control` 接收一条文本指令。除上述命令外还有 `agent`、`voice=0..8`（小豆下次会话生效）和 `confirm`。收到 queued 表示进入队列，随后检查实际状态。
 - `POST /api/ota` 接收应用镜像，附带 X-SHA256。使用配套工具上传。不要把管理接口开放到公网。
 
 ## 无线更新

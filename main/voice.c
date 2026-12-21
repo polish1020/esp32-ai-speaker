@@ -12,7 +12,8 @@
 #include <time.h>
 
 atomic_int mic_peak, ref_peak;
-atomic_uint live;
+atomic_uint live, dropped_frames, interruptions, backlog_max;
+atomic_int active_provider, channel_peak[4];
 QueueHandle_t upstream;
 static const esp_afe_sr_iface_t *afe;
 static esp_afe_sr_data_t *engine;
@@ -38,9 +39,11 @@ void voice_stop(void) {
     cut_audio();
 }
 
-bool voice_start(uint32_t epoch) {
-    if (!cloud_configured() || time(NULL) < 1704067200)
+bool voice_start(uint32_t epoch, provider_t provider) {
+    if (!cloud_configured(provider) || time(NULL) < 1704067200)
         return false;
+    xQueueReset(upstream);
+    active_provider = provider;
     live = epoch;
     return true;
 }
@@ -71,9 +74,9 @@ bool play_delta(uint32_t epoch, const char *base64) {
     return true;
 }
 
-void finish_audio(uint32_t epoch) {
+bool finish_audio(uint32_t epoch) {
     packet_t end = {.id = stream_id, .epoch = epoch, .type = END};
-    xQueueSend(output, &end, pdMS_TO_TICKS(100));
+    return xQueueSend(output, &end, pdMS_TO_TICKS(200)) == pdTRUE;
 }
 
 // The board DAC consumes interleaved stereo. One write lasts at most 20 ms.
@@ -144,19 +147,19 @@ static void capture(void *arg) {
             vTaskDelay(pdMS_TO_TICKS(30));
             continue;
         }
-        int m = 0, r = 0;
+        int peaks[4] = {0};
         // BSP returns RMNM: playback reference, mic 1, unused, mic 2.
         for (int i = 0; i < n; i++) {
-            int a = abs(raw[i * 4 + 1]), b = abs(raw[i * 4 + 3]), c = abs(raw[i * 4]);
-            if (a > m)
-                m = a;
-            if (b > m)
-                m = b;
-            if (c > r)
-                r = c;
+            for (int ch = 0; ch < 4; ++ch) {
+                int v = abs(raw[i * 4 + ch]);
+                if (v > peaks[ch])
+                    peaks[ch] = v;
+            }
         }
-        mic_peak = m;
-        ref_peak = r;
+        for (int ch = 0; ch < 4; ch++)
+            channel_peak[ch] = peaks[ch];
+        mic_peak = peaks[1] > peaks[3] ? peaks[1] : peaks[3];
+        ref_peak = peaks[0];
         afe->feed(engine, raw);
     }
 }
@@ -187,10 +190,14 @@ static void process(void *arg) {
             frame.pcm[fill++] = result->data[i];
             if (fill == SAMPLES) {
                 if (!xQueueSend(upstream, &frame, 0)) {
+                    ++dropped_frames;
                     pcm_frame_t drop;
                     xQueueReceive(upstream, &drop, 0);
                     xQueueSend(upstream, &frame, 0);
                 }
+                unsigned depth = uxQueueMessagesWaiting(upstream);
+                if (depth > backlog_max)
+                    backlog_max = depth;
                 fill = 0;
             }
         }
@@ -201,7 +208,12 @@ void voice_init(void) {
     gpio_reset_pin(GPIO_NUM_15);
     gpio_set_direction(GPIO_NUM_15, GPIO_MODE_OUTPUT);
     gpio_set_level(GPIO_NUM_15, 0);
-    upstream = xQueueCreate(24, sizeof(pcm_frame_t));
+    // First 400 ms after activation plus connection setup (up to 4s).
+    // Never replay idle microphone data or audio captured for another provider.
+    static StaticQueue_t frames;
+    uint8_t *storage = heap_caps_malloc(200 * sizeof(pcm_frame_t), MALLOC_CAP_SPIRAM);
+    assert(storage);
+    upstream = xQueueCreateStatic(200, sizeof(pcm_frame_t), storage, &frames);
     output = xQueueCreate(64, sizeof(packet_t));
     assert(upstream && output);
     BaseType_t task = xTaskCreate(playback, "play", 5120, NULL, 6, NULL);
