@@ -15,6 +15,8 @@
 
 ### 离线验证
 
+本地验证使用 Node 24 和 Python 3.12。依赖清单也覆盖服务器的 Python 3.14。首次安装依赖需要联网，测试本身不会向音箱下发声音。
+
 ```sh
 (cd bridge && npm ci && npm test)
 node --test server/dsh-session-bridge/*.test.mjs
