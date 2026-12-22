@@ -1,0 +1,19 @@
+[Unit]
+Description=Mi Home MCP stdio session
+[Service]
+User=mijia-mcp
+Group=mijia-mcp
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+WorkingDirectory=/var/lib/mijia-mcp
+UMask=0077
+Environment=FASTMCP_LOG_LEVEL=ERROR
+ExecStart=/opt/mijia-mcp/bin/python -IB /opt/mijia-mcp/server.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/mijia-mcp
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

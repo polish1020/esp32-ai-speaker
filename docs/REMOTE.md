@@ -19,7 +19,7 @@ curl -i -X POST -d '{}' https://YOUR_DSH_HOST/speaker/ops/v1/report
 sudo python3 -I /opt/speaker-ops/ops.py pair
 ```
 
-4. 在本地关闭串口监视器，替换串口和域名，按提示输入公钥和令牌。重启后等待网络和 SNTP 就绪，再查云端状态。与小豆语音配对、设备工具配对相互独立。首次配对无需改变现有 DSH、LX06 或 MCP 模拟器。
+4. 在本地关闭串口监视器，替换串口和域名，按提示输入公钥和令牌。重启后等待网络和 SNTP 就绪，再查云端状态。与小豆语音配对、设备工具配对相互独立。首次配对无需改变现有 DSH、米家 MCP 或音箱模拟器。小爱保持停用。
 
 ```sh
 python tools/speaker.py pair PORT --ops --host YOUR_DSH_HOST

@@ -1,0 +1,12 @@
+[Unit]
+Description=Local DSH Mi Home connector
+[Socket]
+ListenStream=/run/mijia-mcp.sock
+SocketUser=root
+SocketGroup=dsh-speaker
+SocketMode=0660
+Accept=yes
+MaxConnections=6
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

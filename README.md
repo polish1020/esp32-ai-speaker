@@ -8,7 +8,7 @@
 
 ## 服务器与会话桥接
 
-[服务器交接、迁移和延迟测试](server/README.md) · [私有 DSH 插件](server/dsh-session-bridge) · [小爱适配器](server/lx06) · [微雪双流 TTS](bridge/voice-stream.mjs)
+[服务器交接、迁移和延迟测试](server/README.md) · [私有 DSH 插件](server/dsh-session-bridge) · [米家 MCP](server/mijia-mcp/README.md) · [旧中继源码](server/lx06/model.py) · [微雪双流 TTS](bridge/voice-stream.mjs)
 
 ## 当前能调试什么
 
@@ -73,7 +73,7 @@ python tools/speaker.py panel 192.168.1.50
 |---|---|
 | 音量调高 / 音量调低 | 每次调整 10，范围 0–100 |
 | 屏幕调亮 / 屏幕调暗 | 每次调整 10，范围 5–100 |
-| 结束对话 | 清空本轮并停止发送音频 |
+| 再见 / 小豆再见 | 模型告别播完后退出，中途插话继续聊。“结束对话”作为普通话语 |
 | 切换到我的助手 / 切换到小豆 | 连接现有 DSH 小豆会话，默认团子 2.0 |
 | 切换到豆包 | 切回 Seeduplex，需独立授权 |
 
@@ -86,12 +86,12 @@ python tools/speaker.py panel 192.168.1.50
 ```text
 我的微雪音箱到货了，请接手“小豆”项目的首次真机调试，直接动手验证和修复。
 仓库是 https://github.com/polish1020/esp32-ai-speaker 。本机没有就克隆，已有则先检查分支和未提交改动，保留我的修改。
-先读 docs/HANDOFF.md、docs/TODO.md、docs/OPERATIONS.md、docs/REMOTE.md、docs/VOICE.md 和 server/README.md，核对最近的 GitHub Issues 与实测记录。已完成的步骤不要重复。
+先读 docs/HANDOFF.md、docs/TODO.md、docs/OPERATIONS.md、docs/REMOTE.md、docs/VOICE.md、docs/VOICE_LAB.md、server/README.md 和 server/mijia-mcp/README.md，核对 origin/main、最近的 GitHub Issues 与实测记录。已完成的步骤不要重复。
 
 1. 从 Issue #1 开始，只读识别串口、芯片、Flash 和安全状态。核对实物是 ESP32-S3-Touch-LCD-1.85C-BOX 或 BOX-EN 的 Rev2.0。无法确定时请我拍标签或原厂版本页，先不要刷机。
 2. 按仓库要求配置 ESP-IDF，构建并测试。首次擦写前完整备份原厂 Flash，核对大小和摘要，告诉我备份位置并等我确认。保留现有 .local 身份。密码和令牌让我在本机安全输入，不要贴到聊天或提交到 Git。
 3. 首刷后先低音量检查屏幕、触摸、双麦、回声参考和扬声器，再配网、验证局域网管理及 OTA 回滚。单独配对运维和小豆语音，检查家庭网络到云端的连接。没有 SD 卡或 Seeduplex 密钥也继续调试小豆。
-4. 优先复用现有 DSH 进程、小豆工作区和会话，保留 standard 预设与团子音色，不停用小爱。实测一次唤醒连续聊五轮、实时字幕、外放不自答、长故事超过 45 秒后插话，以及播完后 45 秒空闲退出。
+4. 只调微雪，保持小爱监听和自启关闭，保留共享中继。复用现有 DSH 进程、小豆工作区和会话，保留 standard、该会话关闭 Thinking、团子音色。按 HANDOFF 做语音回归，先用实验室建立基线，释放连接后测真机唤醒、连续五轮、字幕、外放不自答、长故事第 50 秒插话、播完后 45 秒空闲退出。验证“再见”播完退出、插话取消退出和“结束对话”不退出。米家先只读查询，音箱工具模拟器留到 #7 再切换。
 5. 验证云端日志、待机升级、180 秒未确认回滚和新构建确认后重启。需要我现场听音、按键或授权时，告诉我具体动作。遇到阻塞就先做其他可验证的项目。
 6. 按 docs/TODO.md 的模板记录板型、实际刷入的提交和版本、槽位、实测结果、未解决问题及下一步。区分模拟和真机结果，最后给我一段能直接发给云端 Codex 的交接说明。
 ```

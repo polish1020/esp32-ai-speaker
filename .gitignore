@@ -16,3 +16,8 @@ __pycache__/
 .DS_Store
 
 node_modules/
+
+# Mi Home authentication and temporary pairing data
+server/mijia-mcp/*.json
+server/mijia-mcp/pair.*
+server/mijia-mcp/.venv/

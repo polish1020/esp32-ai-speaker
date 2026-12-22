@@ -2,6 +2,29 @@
 
 **下一项任务是 [#1 确认板型并备份](https://github.com/polish1020/esp32-ai-speaker/issues/1)。** 先看[调试路线与任务索引](TODO.md)。 先用 [README](../README.md) 完成构建，再执行 [设备操作手册](OPERATIONS.md)。未收到设备时继续离线验证，不要标记真机项目完成。
 
+## 先恢复现场
+
+**现在只调微雪 BOX V2。** [本地接手提示词](../README.md#交给本地-codex)可以直接复制。先执行 `git status -sb`、`git fetch origin` 和 `git log --oneline -10 origin/main`，核对本地分支和最新 Issue。工作树干净且可快进时再同步。已有服务器保持运行，无需在 Mac 开公网端口。
+
+- **会话**　浏览器与微雪通过 `speaker-voice → box-voice.socket → model.py → dsh-session-bridge` 进入同一 DSH 进程、原小豆工作区和绑定会话。保留 `standard`、该会话的 `xiaodouThinking=off`、记忆和工具。继续通过 Agent Plan 使用豆包流式 ASR、DSH 增量回答和双向流式 TTS，默认团子 2.0。Seeduplex 直连另需授权，不经过这条链路。
+- **旧服务**　`lx06.service`、`lx06-ai.socket` 均已停止且禁用自启。不要为调试微雪或米家重新启用。保留旧路径中的会话绑定、Python 中继和单元模板，见[服务器迁移](../server/README.md#新服务器部署)。
+- **浏览器基线**　在自己的 DSH 主站登录后打开 `/speaker/lab/`。先用耳机，结束并释放连接后再上板。两者共用一个语音名额。可在 `/speaker/lab/voices.html` 试听并选择，浏览器选择不会同步到音箱。详见[语音实验室](VOICE_LAB.md)。
+- **家居**　小豆工作区内，网页、实验室和微雪 DSH 都能使用[米家 MCP](../server/mijia-mcp/README.md)。授权保存在服务器，无需在板上登录小米。先查状态，结果不明先读回。另一个[音箱 MCP](DEVICE_TOOLS.md)负责音箱本身的四项工具，#7 前目标仍为模拟器。模拟音箱不会隔离真实米家调用。
+
+## 语音回归顺序
+
+| 操作 | 预期与检查点 |
+|---|---|
+| 实验室单喊“小豆”，再试“小豆，讲个故事” | 单喊时模型回答一次，连说时只提交问题。点击光球静默进入。网页待唤醒会上传音频，真机待机使用离线“嗨，乐鑫”，先等 Listening |
+| 问“家里的灯开着吗”，必要时补充房间 | 检查 DSH 工具轨迹，目标不明先追问，只读设备状态。语音中不念内部 ID。换到普通工作区检查没有自动挂载米家 |
+| 连聊五轮，讲两分钟故事，在第 50 或 90 秒插话 | 清掉旧音频，继续原会话。普通回答在播放队列排空后开始 45 秒空闲计时。另测无人说话时外放十分钟，检查自答与丢帧 |
+| 单独说“再见”或“小豆再见” | 让模型回答最后一轮，听完告别再退出。进度播报不触发退出。“结束对话”按普通话语处理，手动结束仍立即断开 |
+| 再说“再见”，分别在等待、播报和尾音时插话 | 取消本次退出，接入新问题，旧包不应断开新一轮。实验室另测点击“打断”。最后完整告别一次，检查麦克风和连接释放 |
+
+**定位退出问题**　`bridge/voice.mjs` 在告别最终音频的 `response.output_audio.done` 上设置 `end_session=true`。这时客户端可能还有音频。`bridge/lab/app.js` 等播放完成再等 350 ms 并复核响应 ID。板端 `main/duplex.c` 在 DSH 路径读标记，在直连路径根据最终转写判断。`main/voice.c` 排入 FAREWELL，等尾音窗口并校验会话和流编号，`main/main.c` 处理 FAREWELL_END。不要收到转写就断开。
+
+**已验证的边界**　此前用合成语音在正式网关打断告别，追问灯的状态，DSH 实际调用了 `mcp__mijia__get_device_properties`，该轮没有退出。再次完整告别收到带退出标记的音频。此结果只覆盖服务端链路。真实麦克风、尾音、双麦 AEC、连续对话、实体设备写入和 OTA 仍按 [TODO](TODO.md) 逐项验收。
+
 ## 在本地和云端之间切换
 
 新会话从 Git 和 Issues 恢复进度，不依赖上一段聊天。先核对当前分支、未提交改动、已完成的验收记录及真机运行版本。下文描述首次调试起点。若已有首刷记录，从最后通过的步骤继续，避免再次擦机。
@@ -13,7 +36,7 @@
 | 固件改动、编译、自动测试和服务端开发 | 随时可交给云端 Codex | 提交源码和测试结果。服务器权限需单独连接，仓库不含生产凭据 |
 | 正式更新与声学验收 | 首次 USB 配对后可从云端发布应用，声学验收仍需现场试听 | 记录设备实际运行的提交、版本、槽位、pending 和测试结果 |
 
-**配对和验收优先级**　先确认家庭网络能访问语音入口，再走小豆 DSH。保持已有小爱和微雪共用的小豆工作区、会话、standard 预设和团子 2.0 音色。避免同时提问。用“嗨，乐鑫”验证本地唤醒，重点测连续五轮、播放时不自答、长故事中途打断和播完后 45 秒退出。按[语音验收](VOICE.md)记录结果，不加文本相似度过滤。Seeduplex 另行验收。通过前保留 LX06 服务。
+**配对和验收优先级**　先确认家庭网络能访问语音入口，再走小豆 DSH。用“嗨，乐鑫”验证本地唤醒，重点测连续五轮、播放时不自答、长故事中途打断和播完后 45 秒退出。按[语音验收](VOICE.md)记录结果，不加文本相似度过滤。Seeduplex 另行验收。
 
 **换电脑**　首刷后私下备份同一台设备的 `.local/device.crt`、`.local/device.key` 和 `.local/token`。更换局域网管理电脑时先恢复这三项。自 v0.3.0 起，设备管理身份随 USB 配网写入 NVS，云端构建不需要它们。云端可使用临时身份跑离线测试。旧版镜像和原始备份仍然保密。
 
@@ -25,11 +48,11 @@
 
 切回云端时可以直接发送以下内容。
 
-> 请读取 docs/HANDOFF.md、docs/TODO.md、docs/VOICE.md、docs/REMOTE.md 和 server/README.md，核对最近提交与 GitHub Issue 中最后一次真机验收。继续首个未完成项，区分模拟测试和实测。保留小豆原会话及工作区，不重置配对。需要家庭网络、USB 或实际试听时，给出本地复测步骤并记录尚未验证的部分。
+> 请读取 docs/HANDOFF.md、docs/TODO.md、docs/VOICE.md、docs/VOICE_LAB.md、docs/REMOTE.md、server/README.md 和 server/mijia-mcp/README.md，核对最近提交与 GitHub Issue 中最后一次真机验收。继续首个未完成项，区分模拟测试和实测。保留小豆原会话及工作区，不重置配对。需要家庭网络、USB 或实际试听时，给出本地复测步骤并记录尚未验证的部分。
 
 ## 服务器开发交接
 
-已有小爱和微雪服务共用 dsh-session-bridge。服务器任务先读 [服务端说明](../server/README.md)，本地克隆后可单独跑三套测试。继续使用现有服务器时保留当前账号、工作区、会话绑定和设备凭据。不要重新加载旧 lx06-voice。
+服务器任务先读[服务端说明](../server/README.md)，本地克隆后可独立跑离线测试。继续使用现有服务器时保留当前账号、工作区、会话绑定和设备凭据。不要重新加载旧 lx06-voice。
 
 ## 开始前
 
@@ -56,12 +79,14 @@ cc -std=c11 -Wall -Wextra -Werror -I main tests/session_test.c main/session.c -o
 | `main/vendor/` | ST77916、CST816、TCA9554、LVGL 显示与触摸 |
 | `main/main.c` | 启动顺序、SD 挂载、时钟、触摸、UI 队列、控制指令与设置持久化 |
 | `main/voice.c` | WakeNet、AFE、采集与播放任务、分帧、重采样、测试音与打断清队列 |
-| `main/duplex.c` | Seeduplex WSS、鉴权、事件与分片重组，API 变更优先检查这里 |
+| `main/duplex.c` | 小豆网关和 Seeduplex WSS、鉴权、事件与分片重组，API 变更优先检查这里 |
 | `main/session.c` | 会话代号、超时、服务选择和中文控制词，能够脱离 IDF 测试 |
 | `main/control.c` | USB 设置、Wi-Fi、SNTP、HTTPS 管理和 OTA 回滚确认 |
 | `main/ops.c`、`main/update_policy.c` | 诊断事件、验签、版本检查、备用分区写入与试运行确认 |
 | `server/ops/`、`tools/cloud_ops.py` | ECS 独立运维服务与管理员 CLI |
 | `main/device_tools.c` | 设备主动连 WSS，校验工具请求、时效和回执 |
+| `bridge/lab/`、`bridge/voice*.mjs` | 语音实验室、音色库、ASR、DSH 会话和流式合成 |
+| `server/dsh-session-bridge/`、`server/mijia-mcp/` | 绑定小豆会话、语音追问与米家工作区工具 |
 | `bridge/` | Harness MCP、设备桥和模拟器，见[工具联调](DEVICE_TOOLS.md)。微信旧适配器已退出部署 |
 | `tools/` | 开发身份生成、管理命令行和仅监听 127.0.0.1 的控制面板 |
 
