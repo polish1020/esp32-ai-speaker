@@ -11,4 +11,4 @@ void duplex_init(void);
 extern atomic_int active_provider;
 bool play_delta(uint32_t epoch, const char *base64);
 void cut_audio(void);
-bool finish_audio(uint32_t epoch);
+bool finish_audio(uint32_t epoch, bool farewell);

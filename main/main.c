@@ -203,9 +203,6 @@ static void handle(speaker_event_t e) {
             session.active_ms = now_ms();
             device_action_t act = local_action(e.text);
             switch (act) {
-            case END_CHAT:
-                handle((speaker_event_t){.kind = STOP});
-                break;
             case LOUDER:
             case QUIETER:
                 handle((speaker_event_t){.kind = VOLUME,
@@ -236,6 +233,10 @@ static void handle(speaker_event_t e) {
         break;
     case SPEECH:
         session_reply(&session, e.epoch, now_ms());
+        break;
+    case FAREWELL_END:
+        if (voice_stream_current(e.stream))
+            handle((speaker_event_t){.kind = STOP});
         break;
     case PLAY_END:
         session.working = false;

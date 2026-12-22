@@ -20,7 +20,7 @@ static const esp_afe_sr_iface_t *afe;
 static esp_afe_sr_data_t *engine;
 static QueueHandle_t output;
 static atomic_uint stream_id;
-typedef enum { PCM24, CHIME, END } audio_kind_t;
+typedef enum { PCM24, CHIME, END, FAREWELL } audio_kind_t;
 typedef struct {
     audio_kind_t type;
     uint32_t id, epoch;
@@ -75,8 +75,10 @@ bool play_delta(uint32_t epoch, const char *base64) {
     return true;
 }
 
-bool finish_audio(uint32_t epoch) {
-    packet_t end = {.id = stream_id, .epoch = epoch, .type = END};
+bool voice_stream_current(uint32_t stream) { return stream == stream_id; }
+
+bool finish_audio(uint32_t epoch, bool farewell) {
+    packet_t end = {.id = stream_id, .epoch = epoch, .type = farewell ? FAREWELL : END};
     return xQueueSend(output, &end, pdMS_TO_TICKS(200)) == pdTRUE;
 }
 
@@ -110,9 +112,18 @@ static void playback(void *arg) {
                 out[i] = tone[i % 16];
             for (int i = 0; i < 10 && b.id == stream_id; i++)
                 play(out, SAMPLES);
-        } else if (b.epoch == live && b.id == stream_id && b.type == END) {
+        } else if (b.epoch == live && b.id == stream_id && (b.type == END || b.type == FAREWELL)) {
             left = 0;
-            post((speaker_event_t){.kind = PLAY_END, .epoch = b.epoch});
+            // Allow the last DAC samples and an in-flight ASR start to arrive.
+            // cut_audio changes stream_id immediately, even before the UI task runs.
+            if (b.type == FAREWELL) {
+                int64_t until = now_ms() + 350;
+                while (b.id == stream_id && now_ms() < until)
+                    vTaskDelay(pdMS_TO_TICKS(10));
+            }
+            if (b.id == stream_id && b.epoch == live)
+                post((speaker_event_t){.kind = b.type == FAREWELL ? FAREWELL_END : PLAY_END,
+                                       .epoch = b.epoch, .stream = b.id});
         } else if (b.epoch == live && b.id == stream_id && b.type == PCM24) {
             post((speaker_event_t){.kind = SPEECH, .epoch = b.epoch});
             // Weighted 3:2 conversion for speech. Preserve residual input across deltas.

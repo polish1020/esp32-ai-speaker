@@ -22,6 +22,7 @@ const char *phase_name(phase_t phase);
 const char *provider_name(provider_t provider);
 int local_switch(const char *text);
 
-typedef enum { NO_ACTION, END_CHAT, LOUDER, QUIETER, BRIGHTER, DIMMER } device_action_t;
+typedef enum { NO_ACTION, LOUDER, QUIETER, BRIGHTER, DIMMER } device_action_t;
+bool is_farewell(const char *text);
 device_action_t local_action(const char *text);
 int adjust_level(int current, int step, int minimum);

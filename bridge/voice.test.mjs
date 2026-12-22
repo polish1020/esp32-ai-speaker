@@ -37,21 +37,81 @@ test('TTS fragmented payload, terminal status and denial', async () => {
   assert.equal(new Set(voices).size,voices.length)
 })
 
-test('only a complete standalone goodbye ends the chat locally', () => {
-  const asked = [], finals = []
-  const chat = conversation({
-    send(type, data) { if (type.endsWith('transcription.completed')) finals.push(data.transcript) },
-    ask(q) { asked.push(q); return {close(){}} },
-    fail: assert.fail, speak: assert.fail
+function farewellChat() {
+  const calls=[], done=[]
+  const chat=conversation({
+    send(type,data) { if (type==='response.output_audio.done') done.push(data) },
+    ask(q,cb) {
+      const call={q,cb,close(){this.closed=true},reply:assert.fail}
+      calls.push(call)
+      return call
+    },
+    fail:assert.fail,
+    async *speak() {yield Buffer.alloc(960); await turn(); yield Buffer.alloc(960)}
   })
-  chat.heard('再见', false, true)
-  assert.deepEqual(finals, [])
-  chat.heard('再见是什么意思？', true, false)
-  chat.heard('下次再见', true, true)
-  const commands = ['再见', '再见。', '再见！', '小豆再见', '结束对话']
-  for (const cmd of commands) chat.heard(cmd, true, true)
-  assert.deepEqual(asked, ['再见是什么意思？', '下次再见'])
-  assert.deepEqual(finals, [...asked, ...commands])
+  return {chat,calls,done}
+}
+
+test('only a complete farewell marks the final model response for exit',async()=>{
+  const {chat,calls,done}=farewellChat()
+  chat.heard('再见',false,true)
+  assert.equal(calls.length,0)
+  for (const [q,exit] of [['再见是什么意思？',false],['下次再见',false],['结束对话',false],
+                          ['再见',true],['再见！',true],['小豆再见',true],['小豆，再见。',true]]) {
+    const n=calls.length
+    chat.heard(q,true,n!==0)
+    assert.equal(calls.length,n+1)
+    assert.equal(calls[n].q,q)
+    calls[n].cb({answer:'下次见。'})
+    await turn(); await turn()
+    assert.equal(done.length,n+1)
+    assert.equal(done[n].end_session,exit)
+  }
+  chat.close()
+})
+
+test('progress and streamed fragments never end a farewell before the final audio',async()=>{
+  const {chat,calls,done}=farewellChat()
+  chat.heard('再见。',true,true)
+  const {cb}=calls[0]
+  cb({progress:'请稍等'})
+  await turn(); await turn()
+  assert.equal(done[0].end_session,false)
+  cb({delta:'明天见，'})
+  await turn(); await turn()
+  assert.equal(done.length,1)
+  cb({answer:'明天见，晚安！'})
+  await turn(); await turn()
+  assert.equal(done.length,2)
+  assert.ok(done[1].end_session && !done[1].progress)
+  chat.close()
+})
+
+test('interrupting a farewell during inference or speech never ends a later turn',async()=>{
+  for(const phase of ['waiting','speaking','streaming','button']){
+    const {chat,calls,done}=farewellChat()
+    chat.heard('再见',true,true)
+    if(phase==='streaming') calls[0].cb({delta:'下次见'})
+    if(phase!=='waiting') calls[0].cb({answer:'下次见。'})
+    await Promise.resolve(); await Promise.resolve()
+    if(phase==='button') chat.interrupt()
+    else chat.heard('等',false,true)
+    calls[0].cb({answer:'过期回复'})
+    chat.heard('等一下',true,phase==='button')
+    calls[1].cb({answer:'还在呢。'})
+    await turn(); await turn()
+    assert.deepEqual(done.map(d=>d.end_session),[false],phase)
+    chat.close()
+  }
+})
+
+test('a farewell cannot confirm a pending tool action',async()=>{
+  const {chat,calls}=farewellChat()
+  chat.heard('打开灯',true,true)
+  calls[0].cb({ask:'确认吗？',id:'confirm'})
+  chat.heard('再见',true,true)
+  assert.equal(calls[0].closed,true)
+  assert.equal(calls[1].q,'再见')
   chat.close()
 })
 

@@ -20,13 +20,14 @@ typedef enum {
     WORKING,
     SPEECH,
     PLAY_END,
+    FAREWELL_END,
     FAILURE,
     VOICE_READY
 } event_kind_t;
 typedef struct {
     event_kind_t kind;
     int value;
-    uint32_t epoch;
+    uint32_t epoch, stream;
     char text[128];
 } speaker_event_t;
 extern QueueHandle_t events;
@@ -43,4 +44,5 @@ extern atomic_int channel_peak[4], agent_voice;
 #define VOICE_COUNT 9
 extern atomic_uint dropped_frames, interruptions, backlog_max;
 void voice_stop(void);
+bool voice_stream_current(uint32_t stream);
 void test_tone(void);

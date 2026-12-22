@@ -12,7 +12,8 @@ import { SpeechLink } from './voice-stream.mjs'
 
 export const route = '/speaker/voice/v1'
 const ASR = 'conversation.item.input_audio_transcription.'
-const local = /^(切换到(豆包|我的助手|小豆)|再见|小豆再见|结束对话|音量调高|音量调低|屏幕调亮|屏幕调暗)[。！？?!]?$/
+const local = /^(切换到(豆包|我的助手|小豆)|音量调高|音量调低|屏幕调亮|屏幕调暗)[。！？?!]?$/
+const farewell = /^(?:小豆[，,、\s]*)?再见[。！？?!]?$/
 const clean = text => text.replace(/[#*_~`]/g, '').replace(/\s+/g, ' ').trim()
 
 // Same request and continuation envelopes as the existing LX06 Unix bridge.
@@ -54,7 +55,12 @@ export function conversation({ send, ask, speak, fail }) {
     cancelStream()
     if (!prompt) { turn?.close(); turn = undefined }
   }
-  async function say(text, progress, batch) {
+  // Only a completed model answer can end a session. The client still owns
+  // queued audio and can cancel that response while it is playing.
+  function done(id, progress, endSession) {
+    send('response.output_audio.done', { response_id:id, progress, end_session:endSession })
+  }
+  async function say(text, progress, batch, endSession = false) {
     if (stopped) return
     if (!batch) cancelStream()
     const ctrl = audio = new AbortController()
@@ -78,11 +84,11 @@ export function conversation({ send, ask, speak, fail }) {
       }
       if (!count) throw new Error('EMPTY_TTS')
       if (batch) batch.end = end
-      else if (!ctrl.signal.aborted) send('response.output_audio.done', { response_id: id, progress })
+      else if (!ctrl.signal.aborted) done(id, progress, endSession)
     } catch (e) { if (!ctrl.signal.aborted) fail(e) }
   }
   // A final answer contains the whole text. Never replay the part already queued.
-  function enqueue(fragment, final) {
+  function enqueue(fragment, final, endSession = false) {
     if (!stream) {
       cancelStream()
       stream = { id: randomUUID(), prefix: '', chain: Promise.resolve() }
@@ -90,7 +96,7 @@ export function conversation({ send, ask, speak, fail }) {
     const batch = stream
     if (final && !fragment.startsWith(batch.prefix)) {
       cancelStream()
-      return void say(fragment, false)
+      return void say(fragment, false, undefined, endSession)
     }
     const suffix = final ? fragment.slice(batch.prefix.length) : fragment
     batch.prefix += suffix
@@ -103,7 +109,7 @@ export function conversation({ send, ask, speak, fail }) {
       }
       if (final && !batch.cancelled && !stopped) {
         if (!batch.end) return fail(new Error('EMPTY_TTS'))
-        send('response.output_audio.done', { response_id: batch.id, progress:false })
+        done(batch.id, false, endSession)
         if (stream === batch) stream = undefined
       }
     }).catch(fail)
@@ -121,6 +127,9 @@ export function conversation({ send, ask, speak, fail }) {
         return
       }
       if (text.length > 4000) return fail(new Error('QUESTION_SIZE'))
+      let goodbye = farewell.test(text.trim())
+      // Never use a farewell as the answer to a pending tool confirmation.
+      if (goodbye && prompt) { prompt = undefined; interrupt() }
       send('agent.working')
       if (prompt) {
         const id = prompt
@@ -135,13 +144,14 @@ export function conversation({ send, ask, speak, fail }) {
         if (msg.progress && stream) return
         if (msg.ask) {
           if (!msg.id) return fail(new Error('ASK_ID'))
+          goodbye = false
           prompt = msg.id
         }
         if (msg.answer) {
           prompt = undefined; turn = undefined
-          if (stream || msg.answer.length > 240) return enqueue(msg.answer, true)
+          if (stream || msg.answer.length > 240) return enqueue(msg.answer, true, goodbye)
         }
-        void say(msg.answer || msg.ask || msg.progress, !!msg.progress)
+        void say(msg.answer || msg.ask || msg.progress, !!msg.progress, undefined, goodbye && !!msg.answer)
       }, fail)
     },
     close() { stopped = true; prompt = undefined; interrupt() }

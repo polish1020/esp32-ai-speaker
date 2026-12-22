@@ -21,9 +21,15 @@ int main(void) {
     assert(!session_reply(&s, s.epoch - 1, 270003));
     assert(session_expire(&s, 315002));
     assert(local_switch("切换到小豆！") == AGENT);
-    assert(local_action("小豆再见。") == END_CHAT);
-    assert(local_action("再见") == END_CHAT);
-    assert(local_action("再见！") == END_CHAT);
+    assert(is_farewell("小豆再见。"));
+    assert(is_farewell("小豆，再见。"));
+    assert(is_farewell("再见"));
+    assert(is_farewell("再见！"));
+    assert(!is_farewell("下次再见"));
+    assert(!is_farewell("再见是什么意思？"));
+    assert(!is_farewell("结束对话"));
+    assert(local_action("再见") == NO_ACTION);
+    assert(local_action("小豆再见。") == NO_ACTION);
     assert(local_action("下次再见") == NO_ACTION);
     assert(local_action("再见是什么意思？") == NO_ACTION);
     session_listen(&s, 40000);
@@ -37,7 +43,7 @@ int main(void) {
     assert(local_switch("切换到豆包了吗") == -1);
     assert(local_action("音量调高。") == LOUDER);
     assert(local_action("请不要结束对话") == NO_ACTION);
-    assert(local_action("结束对话") == END_CHAT);
+    assert(local_action("结束对话") == NO_ACTION);
     assert(adjust_level(6, -10, 5) == 5);
     assert(adjust_level(99, 10, 0) == 100);
     puts("session tests passed");

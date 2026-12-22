@@ -139,3 +139,39 @@ test('idle callback waits for last sample, interruption cancels scheduled source
   assert.equal(idle,1)
   assert.ok(sources.slice(2).every(s=>s.stopped && !s.onended))
 })
+
+test('lab only disconnects after an uninterrupted farewell has drained',()=>{
+  const source=readFileSync(new URL('./lab/app.js',import.meta.url),'utf8')
+    .replace(/^import .*$/gm,'')
+  for(const mode of ['finish','speech','button','late speech','progress']) {
+    let ended=false, drained, grace
+    const node={append(){},classList:{toggle(){},remove(){}},setAttribute(){},removeAttribute(){},
+      querySelector:()=>node}
+    const player={append:()=>0,finish:fn=>{drained=fn},clear:()=>{drained=null}}
+    const s={player,send(){},stream:{getTracks:()=>[{stop(){ended=true}}]}}
+    const context={
+      s,performance,clearTimeout,setInterval(){},setTimeout(fn){grace=fn},animate(){},
+      selectedVoice:()=>({name:'test'}),WebSocket,window:{addEventListener(){}},
+      document:{body:node,createElement:()=>node,getElementById:()=>node,
+        createTextNode:()=>node,addEventListener(){}}
+    }
+    runInNewContext(source+'\nlive=s; globalThis.feed=m=>receive(s,m)',context)
+    const feed=type=>context.feed({type,response_id:'a',delta:'再见',transcript:'再见。',
+      end_session:true,progress:mode==='progress'})
+    const asr='conversation.item.input_audio_transcription.'
+    feed(asr+'completed')
+    assert.equal(ended,false)
+    feed('agent.working')
+    feed('response.output_text.delta')
+    feed('response.output_audio.delta')
+    feed('response.output_audio.done')
+    assert.equal(ended,false)
+    const stale=drained
+    if(mode==='button') feed('lab.stopped')
+    if(mode==='speech') feed(asr+'started')
+    stale()
+    if(mode==='late speech') feed(asr+'started')
+    grace?.()
+    assert.equal(ended,mode==='finish',mode)
+  }
+})

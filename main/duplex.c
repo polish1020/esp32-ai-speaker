@@ -23,7 +23,7 @@ static atomic_bool joined, failed;
 static char *wire;
 static size_t used;
 static char caption[128], current_id[128], skipped[128];
-static bool speaking_over;
+static bool speaking_over, direct_farewell;
 
 bool cloud_configured(provider_t provider) {
     return provider == AGENT ? agent_header[0] != 0 : header[0] != 0;
@@ -80,6 +80,7 @@ static void receive_event(uint32_t epoch) {
         emit(epoch, CAPTION, "Listening");
     } else if (!strcmp(type, ASR "started")) {
         speaking_over = true;
+        direct_farewell = false;
         ++interruptions;
         strlcpy(skipped, current_id, sizeof skipped);
         cut_audio();
@@ -94,6 +95,9 @@ static void receive_event(uint32_t epoch) {
         const char *text = field(obj, "transcript");
         if (!text)
             text = field(obj, "text");
+        // Direct Doubao has no gateway to label the final reply.
+        direct_farewell = active_provider == DOUBAO && !strcmp(type, ASR "completed") &&
+                          text && is_farewell(text);
         if (text)
             emit(epoch, HEARD, text);
         caption[0] = 0;
@@ -107,9 +111,14 @@ static void receive_event(uint32_t epoch) {
                 failed = true;
         } else if (!strcmp(type, "response.output_audio.done")) {
             caption[0] = 0;
-            if (!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(obj, "progress")) &&
-                !finish_audio(epoch))
-                failed = true;
+            if (!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(obj, "progress"))) {
+                bool farewell = active_provider == AGENT
+                                    ? cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(obj, "end_session"))
+                                    : direct_farewell;
+                direct_farewell = false;
+                if (!finish_audio(epoch, farewell))
+                    failed = true;
+            }
         } else if (!strcmp(type, "session.closed"))
             failed = true;
     }
@@ -168,7 +177,7 @@ static void run_session(uint32_t epoch) {
     failed = false;
     used = 0;
     caption[0] = current_id[0] = skipped[0] = 0;
-    speaking_over = false;
+    speaking_over = direct_farewell = false;
     esp_websocket_register_events(ws, WEBSOCKET_EVENT_ANY, on_ws, (void *)(uintptr_t)epoch);
     if (esp_websocket_client_start(ws) != ESP_OK)
         goto done;

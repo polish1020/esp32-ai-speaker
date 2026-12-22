@@ -159,7 +159,6 @@ function receive(s,m) {
     $('latency').textContent='—'
     log('识别定稿')
     const cmd=m.transcript.replace(/[。！？?!]$/,'')
-    if(['再见','小豆再见','结束对话'].includes(cmd)) return end()
     if(['音量调高','音量调低'].includes(cmd)) {
       $('volume').value=Number($('volume').value)+(cmd==='音量调高'?10:-10)
       volume()
@@ -175,7 +174,7 @@ function receive(s,m) {
     state('working','让我想想','正在等小豆回复，可以直接插话','思考中')
     log('已提交给 DSH')
   } else if(m.type==='response.output_text.delta') {
-    if(s.response!==m.response_id) {
+    if(s.response!==m.response_id || !s.answer) {
       s.player.clear()
       s.response=m.response_id
       s.answer=line(false)
@@ -194,6 +193,13 @@ function receive(s,m) {
   } else if(m.type==='response.output_audio.done' && m.response_id===s.response) {
     s.player.finish(()=>{
       if(live!==s || s.response!==m.response_id) return
+      if(m.end_session && !m.progress) {
+        // An interruption near the last syllable may still be in ASR transit.
+        setTimeout(()=>{
+          if(live===s && s.response===m.response_id) end()
+        },350)
+        return
+      }
       s.response=null
       s.answer=null
       if(m.progress) {
@@ -299,7 +305,7 @@ $('clear').onclick=()=>{
   if(!$('logs').hidden) { $('logs').replaceChildren(); log('本页日志已清空'); return }
   $('chatList').replaceChildren()
   $('empty').hidden=false
-  if(live) {live.answer=null; live.response=null; live.question=null}
+  if(live) {live.answer=null; live.question=null}
   turns=cuts=0
   $('turns').textContent=$('cuts').textContent='0'
   $('latency').textContent='—'

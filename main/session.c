@@ -59,11 +59,18 @@ int local_switch(const char *text) {
     return -1;
 }
 
+bool is_farewell(const char *text) {
+    const char *phrases[] = {"再见", "小豆再见", "小豆，再见", "小豆,再见"};
+    for (unsigned i = 0; i < sizeof phrases / sizeof phrases[0]; ++i) {
+        size_t n = strlen(phrases[i]);
+        if (!strncmp(text, phrases[i], n) && ending(text + n))
+            return true;
+    }
+    return false;
+}
+
 device_action_t local_action(const char *text) {
-    if ((!strncmp(text, "再见", strlen("再见")) && ending(text + strlen("再见"))) ||
-        (!strncmp(text, "小豆再见", strlen("小豆再见")) && ending(text + strlen("小豆再见"))))
-        return END_CHAT;
-    static const char *commands[] = {"结束对话", "音量调高", "音量调低", "屏幕调亮", "屏幕调暗"};
+    static const char *commands[] = {"音量调高", "音量调低", "屏幕调亮", "屏幕调暗"};
     for (unsigned i = 0; i < sizeof commands / sizeof commands[0]; ++i) {
         size_t n = strlen(commands[i]);
         if (!strncmp(text, commands[i], n) && ending(text + n))
