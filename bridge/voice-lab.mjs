@@ -42,8 +42,9 @@ export function labControls(chat, send) {
       if (!awake) {
         if (!final || !wakeWord.test(text)) return
         wake()
-        text = text.replace(wakeWord, '')
-        if (!text) return
+        // A standalone call is itself the first turn. A follow-on question
+        // (including local commands) takes precedence over a greeting.
+        text = text.replace(wakeWord, '') || text.replace(/小[度逗痘]|乐鑫/gu, '小豆')
         first = true
       }
       if (final && /^(?:停|暂停|停一下|停止播放|别说了|停下|打断)[。！？?!]?$/u.test(text)) return stop()

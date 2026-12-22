@@ -24,9 +24,28 @@ test('only wake activates Harness, same-breath question preserved, stop is local
   controls.heard('能再说一遍吗？',true,true)
   assert.deepEqual(messages,['lab.awake','cancel','lab.stopped'])
   assert.deepEqual(questions,[['为什么下雨？',true,true],['能再说一遍吗？',true,true]])
-  const next=labControls({heard:assert.fail},type=>messages.push(type))
-  next.heard('小豆。',true,true)
-  assert.equal(messages.at(-1),'lab.awake')
+})
+
+test('a standalone spoken wake submits exactly one real turn, even after partial recognition',()=>{
+  for(const [spoken, expected] of [['小豆。','小豆。'],['你好，小度！','你好，小豆！'],['小豆小豆','小豆小豆']]){
+    const events=[]
+    const controls=labControls({heard:(...args)=>events.push(args)},type=>events.push(type))
+    controls.heard('小',false,true)
+    controls.heard('小豆',false,false)
+    controls.heard(spoken,true,false)
+    assert.deepEqual(events,['lab.awake',[expected,true,true]])
+  }
+})
+
+test('manual and direct activation stay silent, and a wake with a stop command stays local',()=>{
+  const events=[]
+  const chat={heard:assert.fail,interrupt:()=>events.push('stop')}
+  const manual=labControls(chat,type=>events.push(type))
+  manual.wake()
+  manual.wake()
+  assert.deepEqual(events,['lab.awake'])
+  labControls(chat,type=>events.push(type)).heard('小豆，停一下。',true,true)
+  assert.deepEqual(events,['lab.awake','lab.awake','stop','lab.stopped'])
 })
 
 test('browser requires same origin plus active DSH cookie and shares the hardware slot',async t=>{
