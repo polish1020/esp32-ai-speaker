@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#080e15">
+<title>小豆 · 音色库</title>
+<link rel="icon" href="mark.svg">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="voices.css">
+<script type="module" src="voices.js"></script>
+</head>
+<body>
+<header><div class="bar">
+  <div class="brand"><svg viewBox="0 0 32 32"><path stroke-width="3.5" d="M3 13v6m6-11v16m7-21v26m7-19v12m6-9v6"/></svg>小豆<span>语音实验室</span></div>
+  <a href="./">← 返回对话</a>
+</div></header>
+<main>
+<section class="intro">
+  <div><h1>音色库</h1><span id="total"></span></div>
+  <p>豆包语音合成 2.0 · <a href="https://www.volcengine.com/docs/6561/1257544" target="_blank" rel="noopener noreferrer">官方音色表 ↗</a></p>
+</section>
+<aside class="panel">
+  <div class="now">当前使用　<strong id="current"></strong></div>
+  <div class="audition">
+    <div class="hero">
+      <button id="listen" title="试听选中的音色" aria-label="试听"></button>
+      <div><h2 id="name"></h2><p id="info"></p></div>
+    </div>
+    <div class="row"><label for="phrase">试听文案</label><button id="reset">恢复示例</button></div>
+    <textarea id="phrase" rows="3" maxlength="120" placeholder="输入你想听的内容"></textarea>
+    <div class="action"><div id="result" role="status"></div>
+    <a id="login" href="/" hidden target="_blank" rel="noopener">登录 DSH 后重新试听 ↗</a>
+    <button id="apply">使用此音色并返回</button></div>
+  </div>
+  <p class="note">试听会使用你的 Agent Plan 语音额度，不会写入小豆会话。先试听成功再选用，仅修改本浏览器的实验室音色。</p>
+</aside>
+<section class="browse">
+  <div class="filters">
+    <input id="search" type="search" aria-label="搜索音色" placeholder="搜索名称、场景或音色 ID">
+    <select id="language" aria-label="语言"><option value="">全部语种</option></select>
+    <select id="gender" aria-label="声音"><option value="">全部声音</option><option>女声</option><option>男声</option></select>
+    <select id="scene" aria-label="使用场景"><option value="">全部场景</option></select>
+  </div>
+  <div class="chips" id="chips"><button data-filter="all" aria-pressed="true">全部</button><button data-filter="zh">中文</button><button data-filter="fav">♡ 收藏</button><button data-filter="tested">已试听</button><button data-filter="one">仅单向流</button></div>
+  <div class="summary"><span id="count"></span><button id="clearFilters">重置筛选</button></div>
+  <div id="grid"></div>
+  <nav><button id="previous">上一页</button><span id="page"></span><button id="next">下一页</button></nav>
+</section>
+</main>
+</body>
+</html>

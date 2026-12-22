@@ -1,3 +1,4 @@
+import { selectedVoice } from './choice.js'
 import { animate } from './orb.js'
 import { Player } from './playback.js'
 
@@ -69,7 +70,13 @@ function state(next,title,hint,label) {
   $('clear').disabled=locked()
   $('cut').disabled=!['working','speaking'].includes(next)
   $('touch').disabled=next!=='armed'
-  $('mode').disabled=$('voice').disabled=!!live
+  $('mode').disabled=!!live
+  for (const id of ['voice','library']) {
+    if (live) $(id).removeAttribute('href')
+    else $(id).href='voices.html'
+    $(id).title=live?'请先结束对话再切换音色':'试听并切换音色'
+  }
+  if (!live) showVoice()
 }
 function tick() {
   if(!live) return
@@ -205,7 +212,7 @@ function volume() {
 async function start() {
   if(live) return end()
   $('login').hidden=true
-  const s=live={start:performance.now(),level:0}
+  const s=live={start:performance.now(),level:0,voice:showVoice()}
   state('connecting','正在准备','请允许浏览器使用麦克风','连接中')
   try {
     if(!isSecureContext || !navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode)
@@ -250,7 +257,7 @@ async function start() {
     ws.onopen=()=>{
       if(live!==s) return
       log('语音连接已建立 · '+$('voiceName').textContent)
-      s.send({type:'session.create',voice:Number($('voice').value)})
+      s.send({type:'session.create',voice:s.voice.index})
     }
     ws.onmessage=e=>{if(live===s) receive(s,JSON.parse(e.data))}
     ws.onclose=()=>{if(live===s) end('连接已断开','请检查网络、DSH 登录或其他设备是否正在使用语音')}
@@ -277,7 +284,14 @@ $('cut').onclick=()=>{
 $('settings').onclick=()=>$('options').showModal()
 $('dismiss').onclick=()=>$('options').close()
 $('volume').oninput=volume
-$('voice').onchange=()=>{$('voiceName').textContent=$('voice').selectedOptions[0].text}
+function showVoice() {
+  const v=selectedVoice()
+  $('voiceName').textContent=v.name
+  $('voice').textContent=v.name+'  ·  试听与选择 →'
+  return v
+}
+showVoice()
+for (const evt of ['pageshow','storage']) window.addEventListener(evt,()=>{ if(!live) showVoice() })
 $('mode').onchange=()=>{$('hint').textContent=$('mode').value==='word'?'开启麦克风后，说「小豆」唤醒我':'开启麦克风后直接说话'}
 $('chatTab').onclick=()=>tab(true)
 $('logTab').onclick=()=>tab(false)

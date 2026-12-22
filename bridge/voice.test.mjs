@@ -34,7 +34,7 @@ test('TTS fragmented payload, terminal status and denial', async () => {
   assert.deepEqual(await take([msg.subarray(0,7),msg.subarray(7)]),[Buffer.from([1,0])])
   await assert.rejects(take([msg.subarray(0,16)]))
   await assert.rejects(take([Buffer.from('{"code":45000030,"message":"AgentPlanDeductNotEnabled"}\n')]),/PLAN_DISABLED/)
-  assert.equal(new Set(voices).size,9)
+  assert.equal(new Set(voices).size,voices.length)
 })
 
 test('confirmation stays on one turn, progress is spoken, stale output discarded', async () => {

@@ -29,6 +29,7 @@
 <header><div class="bar">
   <div class="brand"><svg><use href="#wave"/></svg>小豆<span>语音实验室</span></div>
   <div class="tools"><span id="status" role="status"><i></i><span id="state">待机</span></span>
+  <a id="library" href="voices.html"><svg><use href="#speaker"/></svg>音色库</a>
   <button class="settings" id="settings"><svg><use href="#gear"/></svg><span>设置</span></button></div>
 </div></header>
 <main>
@@ -78,7 +79,7 @@
 </div></footer>
 <dialog id="options" aria-labelledby="optTitle">
 <div class="heading"><h2 id="optTitle">语音设置</h2><button id="dismiss" aria-label="关闭"><svg><use href="#close"/></svg></button></div>
-<label>播报音色<select id="voice"><option value="8">团子</option><option value="1">Vivi</option><option value="7">玲玲姐姐</option></select></label>
+<div class="voice-option">播报音色<a id="voice" href="voices.html"></a></div>
 <label>唤醒方式<select id="mode"><option value="word">说「小豆」唤醒</option><option value="direct">开启后直接对话</option></select></label>
 <p>调整音色和唤醒方式前，请先结束当前对话。</p>
 <label>播放音量<input id="volume" type="range" min="0" max="100" value="85"></label>

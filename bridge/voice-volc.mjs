@@ -1,4 +1,5 @@
 // Agent Plan speech only. The device never sees the subscription key.
+import { catalog } from './lab/catalog.js'
 import { randomUUID } from 'node:crypto'
 import { gzipSync, gunzipSync } from 'node:zlib'
 import { WebSocket } from 'ws'
@@ -110,10 +111,8 @@ export async function* chunks(body) {
     throw failure(pending)
 }
 
-// Stable indices persisted in device NVS. Append only.
-export const voices = ['female_xiaohe','female_vv','female_wenrouxiaoya','female_tianmeiyueyue',
-  'female_shaoergushi','male_yangguangqingnian','male_wennuanahu','female_lingling','female_tuanzi']
-  .map(name => 'zh_' + name + '_uranus_bigtts')
+// Keep the first nine indices stable for the device and the remainder for the lab.
+export const voices = catalog.map(entry => entry.id)
 
 export async function* synthesis(key, text, signal, index=8) {
   if (!Number.isInteger(index) || !voices[index]) throw new Error('INVALID_VOICE')

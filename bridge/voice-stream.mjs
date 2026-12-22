@@ -1,4 +1,5 @@
 // One connection per device, one Volcengine session per utterance.
+import {catalog} from './lab/catalog.js'
 import {randomUUID} from 'node:crypto'
 import {WebSocket} from 'ws'
 import {voices,synthesis} from './voice-volc.mjs'
@@ -63,6 +64,10 @@ export class SpeechLink {
   async *speak(text,signal,index=8) {
     if(!voices[index])throw Error('INVALID_VOICE')
     // One active generator per link. On barge-in retire the transport and any late frames.
+    if(catalog[index].oneWay) {
+      yield* synthesis(this.key,text,signal,index)
+      return
+    }
     let emitted=false
     const cancel=()=>this.close()
     signal.throwIfAborted()

@@ -12,6 +12,15 @@ location = /speaker/lab/live {
     proxy_read_timeout 370s;
     proxy_buffering off;
 }
+location = /speaker/lab/preview {
+    access_log off;
+    client_max_body_size 2k;
+    proxy_pass http://127.0.0.1:3083;
+    proxy_set_header Host $http_host;
+    proxy_set_header Authorization "";
+    proxy_read_timeout 28s;
+    proxy_buffering off;
+}
 location ^~ /speaker/lab/ {
     alias /opt/speaker-bridge/lab/;
     index index.html;

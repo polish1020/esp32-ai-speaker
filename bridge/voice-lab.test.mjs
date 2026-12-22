@@ -59,8 +59,11 @@ test('browser requires same origin plus active DSH cookie and shares the hardwar
   dsh.listen(0,'127.0.0.1')
   await once(dsh,'listening')
   const token='f'.repeat(64)
+  let selected
   const app=gateway({token,key:'fake',authorizeLab:ownerLogin(origin,dsh.address().port),
-    asr(_,heard,ready){queueMicrotask(ready);return {close(){}}},async *tts(){}})
+    asr(_,heard,ready){queueMicrotask(ready);return {close(){},feed(){heard('你好',true,true)}}},
+    dsh(_,q,cb){queueMicrotask(()=>cb({answer:'早上好'}));return {close(){}}},
+    async *tts(_,text,signal,index){selected=index;yield Buffer.alloc(640)}})
   app.listen(0,'127.0.0.1')
   await once(app,'listening')
   t.after(()=>{app.close(); dsh.close()})
@@ -76,9 +79,15 @@ test('browser requires same origin plus active DSH cookie and shares the hardwar
   const device=new WebSocket(base+route,{headers:{authorization:'Bearer '+token}})
   await assert.rejects(once(device,'open'),/409/)
   for(const [type,expected] of [['session.create','session.created'],['lab.wake','lab.awake'],['lab.stop','lab.stopped']]){
-    ws.send(JSON.stringify({type}))
+    ws.send(JSON.stringify(type==='session.create'?{type,voice:9}:{type}))
     assert.equal(JSON.parse((await once(ws,'message'))[0]).type,expected)
   }
+  const audioDone=new Promise(resolve=>ws.on('message',bytes=>{
+    if(JSON.parse(bytes).type==='response.output_audio.done')resolve()
+  }))
+  ws.send(JSON.stringify({type:'input_audio_buffer.append',audio:Buffer.alloc(640).toString('base64')}))
+  await audioDone
+  assert.equal(selected,9)
   ws.close()
   await once(ws,'close')
 })

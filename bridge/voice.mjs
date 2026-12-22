@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { WebSocketServer, WebSocket } from 'ws'
 import { recognition, voices } from './voice-volc.mjs'
 
+import { previewHandler } from './voice-preview.mjs'
 import { labRoute, labControls } from './voice-lab.mjs'
 import { SpeechLink } from './voice-stream.mjs'
 
@@ -152,7 +153,10 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
   if (!/^[0-9a-f]{64}$/.test(token) || !key) throw new Error('Voice configuration missing')
   const auth = Buffer.from('Bearer ' + token)
   const wss = new WebSocketServer({ noServer: true, maxPayload: 2048, perMessageDeflate: false })
-  const http = createServer((req, res) => res.writeHead(404).end())
+  const preview = previewHandler({authorizeLab,key})
+  const http = createServer((req, res) => {
+    preview(req,res).catch(() => { if (!res.headersSent) res.writeHead(500); res.end() })
+  })
   let active
   http.on('upgrade', async (req, socket, head) => {
     socket.on('error', () => socket.destroy())
@@ -213,7 +217,7 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
         if (m.type === 'session.close') { close(); return ws.close() }
         if (!source && m.type === 'session.create') {
           voice = m.voice ?? 8
-          if (!Number.isInteger(voice) || !voices[voice]) throw new Error('VOICE_ID')
+          if (!Number.isInteger(voice) || !voices[voice] || (!lab && voice>8)) throw new Error('VOICE_ID')
           link?.warm().catch(()=>{})
           source = asr(key, controls ? controls.heard : chat.heard, () => {
             clearTimeout(setup); ready = true; last = Date.now(); send('session.created')

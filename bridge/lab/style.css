@@ -100,3 +100,8 @@ dialog p{color:var(--muted);font-size:13px}
  #empty h2{margin-top:3px;font-size:16px}#empty p{margin:2px 0 12px}
  .empty-wave{width:28px;height:28px}li{padding:8px 12px;font-size:13px}ul{gap:6px}
 }
+#library,.voice-option{display:flex;align-items:center;gap:7px;text-decoration:none}
+#library:not([href]),.voice-option a:not([href]){color:var(--muted);cursor:not-allowed}
+.voice-option{justify-content:space-between;margin-top:22px}
+.voice-option a{text-decoration:none}
+@media(max-width:560px){.brand span{display:none}.tools{gap:14px}#library{font-size:13px}#library svg{width:16px}}

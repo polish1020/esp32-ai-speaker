@@ -7,6 +7,9 @@ test -f /etc/systemd/system/lx06-ai@.service
 test -f /opt/lx06-service/model.py
 test -r /etc/speaker-bridge/voice-speech.key
 test -d node_modules/ws
+test -f lab/catalog.js
+chmod 755 lab
+chmod 644 lab/catalog.js
 site=/etc/nginx/sites-available/dsh-speaker
 grep -qF 'include /etc/nginx/snippets/speaker-device.conf;' "$site"
 id speaker-voice >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin speaker-voice
