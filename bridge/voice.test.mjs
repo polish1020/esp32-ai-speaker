@@ -37,6 +37,24 @@ test('TTS fragmented payload, terminal status and denial', async () => {
   assert.equal(new Set(voices).size,voices.length)
 })
 
+test('only a complete standalone goodbye ends the chat locally', () => {
+  const asked = [], finals = []
+  const chat = conversation({
+    send(type, data) { if (type.endsWith('transcription.completed')) finals.push(data.transcript) },
+    ask(q) { asked.push(q); return {close(){}} },
+    fail: assert.fail, speak: assert.fail
+  })
+  chat.heard('再见', false, true)
+  assert.deepEqual(finals, [])
+  chat.heard('再见是什么意思？', true, false)
+  chat.heard('下次再见', true, true)
+  const commands = ['再见', '再见。', '再见！', '小豆再见', '结束对话']
+  for (const cmd of commands) chat.heard(cmd, true, true)
+  assert.deepEqual(asked, ['再见是什么意思？', '下次再见'])
+  assert.deepEqual(finals, [...asked, ...commands])
+  chat.close()
+})
+
 test('confirmation stays on one turn, progress is spoken, stale output discarded', async () => {
   const sent=[], calls=[], replies=[]
   const c=conversation({

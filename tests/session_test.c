@@ -22,6 +22,10 @@ int main(void) {
     assert(session_expire(&s, 315002));
     assert(local_switch("切换到小豆！") == AGENT);
     assert(local_action("小豆再见。") == END_CHAT);
+    assert(local_action("再见") == END_CHAT);
+    assert(local_action("再见！") == END_CHAT);
+    assert(local_action("下次再见") == NO_ACTION);
+    assert(local_action("再见是什么意思？") == NO_ACTION);
     session_listen(&s, 40000);
     uint32_t previous = s.epoch;
     session_switch(&s, AGENT);

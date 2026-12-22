@@ -12,7 +12,7 @@ import { SpeechLink } from './voice-stream.mjs'
 
 export const route = '/speaker/voice/v1'
 const ASR = 'conversation.item.input_audio_transcription.'
-const local = /^(切换到(豆包|我的助手|小豆)|小豆再见|结束对话|音量调高|音量调低|屏幕调亮|屏幕调暗)[。！？?!]?$/
+const local = /^(切换到(豆包|我的助手|小豆)|再见|小豆再见|结束对话|音量调高|音量调低|屏幕调亮|屏幕调暗)[。！？?!]?$/
 const clean = text => text.replace(/[#*_~`]/g, '').replace(/\s+/g, ' ').trim()
 
 // Same request and continuation envelopes as the existing LX06 Unix bridge.

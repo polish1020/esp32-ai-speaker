@@ -159,7 +159,7 @@ function receive(s,m) {
     $('latency').textContent='—'
     log('识别定稿')
     const cmd=m.transcript.replace(/[。！？?!]$/,'')
-    if(['小豆再见','结束对话'].includes(cmd)) return end()
+    if(['再见','小豆再见','结束对话'].includes(cmd)) return end()
     if(['音量调高','音量调低'].includes(cmd)) {
       $('volume').value=Number($('volume').value)+(cmd==='音量调高'?10:-10)
       volume()

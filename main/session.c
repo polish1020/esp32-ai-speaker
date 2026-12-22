@@ -60,7 +60,8 @@ int local_switch(const char *text) {
 }
 
 device_action_t local_action(const char *text) {
-    if (!strncmp(text, "小豆再见", strlen("小豆再见")) && ending(text + strlen("小豆再见")))
+    if ((!strncmp(text, "再见", strlen("再见")) && ending(text + strlen("再见"))) ||
+        (!strncmp(text, "小豆再见", strlen("小豆再见")) && ending(text + strlen("小豆再见"))))
         return END_CHAT;
     static const char *commands[] = {"结束对话", "音量调高", "音量调低", "屏幕调亮", "屏幕调暗"};
     for (unsigned i = 0; i < sizeof commands / sizeof commands[0]; ++i) {
