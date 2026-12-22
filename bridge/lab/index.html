@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#080e15">
+<title>小豆 · 语音实验室</title>
+<link rel="icon" href="mark.svg">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+<symbol id="wave" viewBox="0 0 32 32"><path stroke-width="3.5" d="M3 13v6m6-11v16m7-21v26m7-19v12m6-9v6"/></symbol>
+<symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-3 0h6"/></symbol>
+<symbol id="square" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" fill="currentColor" rx="2"/></symbol>
+<symbol id="pause" viewBox="0 0 24 24"><path stroke-width="3.5" d="M8 5v14m8-14v14"/></symbol>
+<symbol id="gear" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2.4"/><circle cx="15" cy="17" r="2.4"/></symbol>
+<symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></symbol>
+<symbol id="chat" viewBox="0 0 24 24"><path d="M21 11.5A9 9 0 0 1 8 20l-5 1 1-5a9 9 0 1 1 17-4.5Z"/><path d="M8 10h8m-8 4h5"/></symbol>
+<symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+<symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+<symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+<symbol id="speaker" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zM16 9a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12"/></symbol>
+<symbol id="book" viewBox="0 0 24 24"><path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14"/></symbol>
+<symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></symbol>
+<symbol id="return" viewBox="0 0 24 24"><path d="M4 4v6h6M4 10a8.5 8.5 0 1 1 1 7"/></symbol>
+</svg>
+<header><div class="bar">
+  <div class="brand"><svg><use href="#wave"/></svg>小豆<span>语音实验室</span></div>
+  <div class="tools"><span id="status" role="status"><i></i><span id="state">待机</span></span>
+  <button class="settings" id="settings"><svg><use href="#gear"/></svg><span>设置</span></button></div>
+</div></header>
+<main>
+<section class="stage" aria-label="语音模拟器">
+  <div class="orb"><canvas id="orb" aria-hidden="true"></canvas>
+    <button id="touch" aria-label="轻触唤醒" disabled></button>
+  </div>
+  <h1 id="title">你好，我是小豆</h1>
+  <p id="hint">开启麦克风后，说「小豆」唤醒我</p>
+  <div class="controls">
+    <button id="start"><svg><use href="#mic"/></svg><span>开启麦克风</span></button>
+    <button id="cut" disabled><svg><use href="#pause"/></svg>打断</button>
+  </div>
+  <p id="privacy">开启后，声音将发送至豆包识别，唤醒后接入小豆会话。</p>
+  <a id="login" href="/" target="_blank" rel="noopener" hidden>打开 DSH 登录，完成后回到本页重试 ↗</a>
+</section>
+<section class="panel" aria-label="会话详情">
+  <div class="tabs">
+    <button id="chatTab" aria-pressed="true"><svg><use href="#chat"/></svg>实时对话</button>
+    <button id="logTab" aria-pressed="false"><svg><use href="#pulse"/></svg>运行日志</button>
+    <button id="clear" aria-label="清空本页记录" title="清空本页记录，不删除 DSH 会话"><svg><use href="#trash"/></svg></button>
+  </div>
+  <div id="chatView" class="view">
+    <div id="empty">
+      <svg class="empty-wave"><use href="#wave"/></svg>
+      <h2>对话会显示在这里</h2>
+      <p>唤醒后，试着这样说</p>
+      <ul>
+        <li><svg><use href="#sun"/></svg>杭州今天适合出门吗？</li>
+        <li><svg><use href="#book"/></svg>讲一个关于月球的睡前故事。</li>
+        <li><svg><use href="#return"/></svg>等一下，换一个更有趣的结局。</li>
+      </ul>
+    </div>
+    <div id="chatList" role="log"></div>
+  </div>
+  <div id="logs" class="view" hidden></div>
+  <div class="stats">
+    <div title="从识别定稿到首段音频计划在浏览器开始播放"><span>首音延迟</span><b id="latency">—</b><small> 秒</small></div>
+    <div><span>对话轮数</span><b id="turns">0</b><small> 轮</small></div>
+    <div><span>打断次数</span><b id="cuts">0</b><small> 次</small></div>
+  </div>
+</section>
+</main>
+<footer><div class="bar">
+  <div><i></i>小豆 · DSH<span class="sep"></span><svg><use href="#speaker"/></svg><span id="voiceName">团子</span></div>
+  <div><svg><use href="#clock"/></svg><span id="timer">00:00</span></div>
+</div></footer>
+<dialog id="options" aria-labelledby="optTitle">
+<div class="heading"><h2 id="optTitle">语音设置</h2><button id="dismiss" aria-label="关闭"><svg><use href="#close"/></svg></button></div>
+<label>播报音色<select id="voice"><option value="8">团子</option><option value="1">Vivi</option><option value="7">玲玲姐姐</option></select></label>
+<label>唤醒方式<select id="mode"><option value="word">说「小豆」唤醒</option><option value="direct">开启后直接对话</option></select></label>
+<p>调整音色和唤醒方式前，请先结束当前对话。</p>
+<label>播放音量<input id="volume" type="range" min="0" max="100" value="85"></label>
+<p>网页使用浏览器回声消除和云端唤醒识别。若外放时频繁误打断，请降低音量或佩戴耳机。</p>
+</dialog>
+</body></html>

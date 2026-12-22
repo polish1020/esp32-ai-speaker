@@ -1,0 +1,113 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
+import { WebSocket } from 'ws'
+import { gateway, route } from './voice.mjs'
+import { labControls, labRoute, ownerLogin } from './voice-lab.mjs'
+import { Player } from './lab/playback.js'
+
+test('only wake activates Harness, same-breath question preserved, stop is local',()=>{
+  const messages=[],questions=[]
+  const controls=labControls({
+    heard:(...args)=>questions.push(args),
+    interrupt:()=>messages.push('cancel')
+  }, type=>messages.push(type))
+  controls.heard('你听说过小豆吗？',true,true)
+  controls.heard('小豆',false,true)
+  assert.deepEqual(messages,[])
+  assert.deepEqual(questions,[])
+  controls.heard('你好，小豆，为什么下雨？',true,false)
+  controls.heard('停一下。',true,true)
+  controls.heard('能再说一遍吗？',true,true)
+  assert.deepEqual(messages,['lab.awake','cancel','lab.stopped'])
+  assert.deepEqual(questions,[['为什么下雨？',true,true],['能再说一遍吗？',true,true]])
+  const next=labControls({heard:assert.fail},type=>messages.push(type))
+  next.heard('小豆。',true,true)
+  assert.equal(messages.at(-1),'lab.awake')
+})
+
+test('browser requires same origin plus active DSH cookie and shares the hardware slot',async t=>{
+  const origin='https://example.test'
+  const dsh=createServer((req,res)=>{
+    assert.equal(req.url,'/')
+    assert.equal(req.headers.host,'example.test')
+    assert.equal(req.headers.authorization,undefined)
+    res.writeHead(req.headers.cookie==='session=ok'?200:401).end()
+  })
+  dsh.listen(0,'127.0.0.1')
+  await once(dsh,'listening')
+  const token='f'.repeat(64)
+  const app=gateway({token,key:'fake',authorizeLab:ownerLogin(origin,dsh.address().port),
+    asr(_,heard,ready){queueMicrotask(ready);return {close(){}}},async *tts(){}})
+  app.listen(0,'127.0.0.1')
+  await once(app,'listening')
+  t.after(()=>{app.close(); dsh.close()})
+  const base='ws://127.0.0.1:'+app.address().port
+  const connect=(site=origin,cookie='session=ok',path=labRoute)=>
+    new WebSocket(base+path,{origin:site,headers:{host:'example.test',cookie,authorization:'Bearer '+token}})
+  await assert.rejects(once(connect('https://evil.example'),'open'),/401/)
+  await assert.rejects(once(connect(origin,'session=expired'),'open'),/401/)
+  await assert.rejects(once(connect(origin,'session=ok',route),'open'),/401/)
+  const ws=connect()
+  t.after(()=>ws.terminate())
+  await once(ws,'open')
+  const device=new WebSocket(base+route,{headers:{authorization:'Bearer '+token}})
+  await assert.rejects(once(device,'open'),/409/)
+  for(const [type,expected] of [['session.create','session.created'],['lab.wake','lab.awake'],['lab.stop','lab.stopped']]){
+    ws.send(JSON.stringify({type}))
+    assert.equal(JSON.parse((await once(ws,'message'))[0]).type,expected)
+  }
+  ws.close()
+  await once(ws,'close')
+})
+
+test('microphone worklet emits 50 little-endian 20 ms frames per second',()=>{
+  for(const sampleRate of [16000,44100,48000,96000]){
+    const frames=[]
+    let C
+    runInNewContext(readFileSync(new URL('lab/mic.js',import.meta.url),'utf8'),{
+      AudioWorkletProcessor:class{},sampleRate,registerProcessor(name,ctor){C=ctor}
+    })
+    const node=new C()
+    node.port={postMessage:frame=>frames.push(frame)}
+    for(let i=0;i<sampleRate;i+=128)
+      node.process([[new Float32Array(Math.min(128,sampleRate-i)).fill(.25)]])
+    assert.equal(frames.length,50)
+    for(const frame of frames) {
+      assert.equal(frame.byteLength,640)
+      assert.equal(Buffer.from(frame.buffer).readInt16LE(0),8192)
+    }
+  }
+})
+
+test('idle callback waits for last sample, interruption cancels scheduled sources and callbacks',()=>{
+  const sources=[]
+  const player=new Player({
+    currentTime:0,
+    createBuffer(_,n,rate){return {duration:n/rate,getChannelData:()=>new Float32Array(n)}},
+    createBufferSource(){
+      const source={connect(){},disconnect(){},start(t){this.startAt=t},stop(){this.stopped=true}}
+      sources.push(source)
+      return source
+    }
+  },{})
+  const pcm=Buffer.alloc(3840).toString('base64')
+  let idle=0
+  player.append(pcm)
+  player.append(pcm)
+  player.finish(()=>idle++)
+  assert.ok(sources[1].startAt>sources[0].startAt)
+  sources[0].onended()
+  assert.equal(idle,0)
+  sources[1].onended()
+  assert.equal(idle,1)
+  player.append(pcm)
+  player.append(pcm)
+  player.finish(()=>idle++)
+  player.clear()
+  assert.equal(idle,1)
+  assert.ok(sources.slice(2).every(s=>s.stopped && !s.onended))
+})

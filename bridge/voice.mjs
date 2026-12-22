@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { WebSocketServer, WebSocket } from 'ws'
 import { recognition, voices } from './voice-volc.mjs'
 
+import { labRoute, labControls } from './voice-lab.mjs'
 import { SpeechLink } from './voice-stream.mjs'
 
 export const route = '/speaker/voice/v1'
@@ -107,6 +108,7 @@ export function conversation({ send, ask, speak, fail }) {
     }).catch(fail)
   }
   return {
+    interrupt,
     heard(text, final, first) {
       if (stopped) return
       if (first) { interrupt(); send(ASR + 'started') }
@@ -146,21 +148,27 @@ export function conversation({ send, ask, speak, fail }) {
 }
 
 export function gateway({ token, key, path = '/run/box-voice.sock', asr = recognition,
-                          tts, dsh = harness }) {
+                          tts, dsh = harness, authorizeLab }) {
   if (!/^[0-9a-f]{64}$/.test(token) || !key) throw new Error('Voice configuration missing')
   const auth = Buffer.from('Bearer ' + token)
   const wss = new WebSocketServer({ noServer: true, maxPayload: 2048, perMessageDeflate: false })
   const http = createServer((req, res) => res.writeHead(404).end())
   let active
-  http.on('upgrade', (req, socket, head) => {
+  http.on('upgrade', async (req, socket, head) => {
+    socket.on('error', () => socket.destroy())
     const got = Buffer.from(req.headers.authorization ?? '')
     const reject = code => socket.end('HTTP/1.1 ' + code + ' Rejected\r\nConnection: close\r\n\r\n')
-    if (req.url !== route || req.headers.origin !== undefined || got.length !== auth.length ||
+    const lab = req.url === labRoute && !!authorizeLab
+    if (lab) {
+      try { if (!await authorizeLab(req)) return reject(401) }
+      catch { return reject(401) }
+      if (socket.destroyed) return
+    } else if (req.url !== route || req.headers.origin !== undefined || got.length !== auth.length ||
         !timingSafeEqual(got, auth)) return reject(401)
     if (active) return reject(409)
-    wss.handleUpgrade(req, socket, head, attach)
+    wss.handleUpgrade(req, socket, head, ws => attach(ws, lab))
   })
-  function attach(ws) {
+  function attach(ws, lab) {
     active = ws
     const link = tts ? null : new SpeechLink(key)
     let voice = 8, source, ended = false, ready = false, last = Date.now(), credits = 100
@@ -195,6 +203,7 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
       },
       speak: (text, signal) => tts ? tts(key, text, signal, voice) : link.speak(text, signal, voice)
     })
+    const controls = lab && labControls(chat, send)
     ws.on('close', close).on('error', close)
     ws.on('message', (bytes, binary) => {
       if (ended) return
@@ -206,11 +215,13 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
           voice = m.voice ?? 8
           if (!Number.isInteger(voice) || !voices[voice]) throw new Error('VOICE_ID')
           link?.warm().catch(()=>{})
-          source = asr(key, chat.heard, () => {
+          source = asr(key, controls ? controls.heard : chat.heard, () => {
             clearTimeout(setup); ready = true; last = Date.now(); send('session.created')
           }, fail)
           return
         }
+        if (controls && ready && m.type === 'lab.wake') return controls.wake()
+        if (controls && ready && m.type === 'lab.stop') return controls.stop()
         if (!ready || m.type !== 'input_audio_buffer.append' ||
             typeof m.audio !== 'string' || m.audio.length !== 856) throw new Error('FRAME')
         const pcm = Buffer.from(m.audio, 'base64')
