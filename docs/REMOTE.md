@@ -80,3 +80,27 @@ python tools/cloud_ops.py status
 - [ ] 云端实时观察唤醒、对话、打断、结束、Wi-Fi 断连与恢复。核对不会出现对话内容，观察空闲内存、音频丢帧及传输期间卡顿。
 - [ ] 播报期间发布，验证等待回到待机。下载中断网，旧版本仍启动，恢复后完成更新。
 - [ ] 第一次远程试运行不确认，验收 180 秒回退、原槽可用和无重试循环。换新构建，确认后重启并复核版本。保存脱敏结果到 #5、#8。
+
+## 家庭 Mac 临时远程诊断
+
+板端的运维入口不可达时，可以使用家庭 Mac 轮询局域网 HTTPS，通过已授权的 Workbench 在同一台 ECS 上交换诊断摘要。只适用于机主的独立实例。它不依赖语音服务或 Vercel，也不修改 Nginx、DSH、运维配对或现有服务。不开放公网或局域网监听端口。Mac 需要保持登录、开盖、联网、接电，音箱地址如有变化应先用原身份核对并更新本机地址。OAuth 失效需要本人续权。
+
+在已经布置临时诊断的 ECS 上，以管理员身份执行以下命令。也可以在有 Workbench 授权及 BOX_INSTANCE 的电脑上用 `python -m tools.home_debug status` 等价调用。仅能在管理员终端使用。
+
+```sh
+python3 -I /root/.xiaodou-visit/visit.py status
+python3 -I /root/.xiaodou-visit/visit.py logs
+python3 -I /root/.xiaodou-visit/visit.py probe
+python3 -I /root/.xiaodou-visit/visit.py stop
+```
+
+- `status` 返回上次采样和接收时间，`logs` 返回最近十次，`age` 单位秒。超过 125 秒标记离线，旧记录不能证明设备仍在线。只记录状态与计数，无 IP、录音、转写或凭据。每次写入时最多保留 720 次、最近 24 小时的数据。停用后最后的记录仍在私有目录。
+- `probe` 要求 Mac 再读真机状态并从 Mac 向配对域名的运维接口发空 POST。预期 `dsh_http=401` 仅证明 Mac 到达鉴权层，不能证明微雪直连或已配对的请求成功。该值会保留到下次探测。
+- `stop` 请求终止音箱当前对话，不会停止诊断程序。命令会真实生效，仅在确实需要时使用。每次只允许一个请求，110 秒过期。等待下一次轮询后，核对样本中 `ack` 与请求 `id` 相同且 `result=ok`。请求取出即消费，若掉线应先检查设备状态。不能从此入口远程开启麦克风、执行任意命令、下发固件或确认 OTA。
+- 仅首次建立临时通道时，在 ECS 创建权限 0700 的独立目录 `/root/.xiaodou-visit`，放入本仓库 `server/ops/visit.py` 并校验 SHA-256。不要覆盖已有实例。Mac 端从仓库根目录运行下方命令，使用本地 `.local/lan-ip`、`device.crt` 和 `token`。到期时间为未来 48 小时以内的 Unix 秒。默认约 60 秒一次，失败退避。不要同时运行两个采集进程。
+
+```sh
+python -m tools.home_debug serve --host YOUR_DSH_HOST --until UNIX_SECONDS
+```
+
+本次 Mac 使用当前登录会话中的限时进程，不会开机自启。私有运行目录为 `.local/home-visit`。如需提前结束，在仓库根目录读取 `cat .local/home-visit/resident.pid`，用 `ps -p PID -o command` 核对确为本次 `tools.home_debug serve` 后再发送 `kill -TERM PID`。不要提交私有目录。
