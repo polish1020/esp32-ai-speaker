@@ -201,8 +201,15 @@ def db(read=False):
     return con
 
 
-def record(r):
+def record(r, *, diagnostics=None):
     validate(r)
+    if diagnostics is not None:
+        if type(diagnostics) is not dict or set(diagnostics) != {
+            "epoch", "wake", "echo_skipped", "tts", "gaps", "dac_ms", "dac_errors",
+            "touch_errors", "asr", "models", "tools", "spoken",
+        } or any(type(v) is not int or not 0 <= v <= 0xFFFFFFFF for v in diagnostics.values()):
+            raise ValueError("Invalid device counters")
+        r = dict(r, diag=diagnostics)
     now = int(time.time())
     with closing(db()) as c, c:
         idx = c.execute(

@@ -14,6 +14,12 @@ ROOT = Path(__file__).resolve().parents[1]
 ADMIN = "python3 -I /opt/speaker-ops/ops.py"
 
 
+def admin(args):
+    if getattr(args, "private_ip", False):
+        return "python3 -I /opt/box-visit/private_ops.py"
+    return ADMIN
+
+
 def run(args, command):
     result = subprocess.run(
         [
@@ -67,7 +73,7 @@ def upload(args, image, execute):
         result = execute(
             args,
             f"set -e; cd {dest}; cat z???? | gzip -dc > app.bin; "
-            f"echo '{digest}  app.bin' | sha256sum -c - >/dev/null; {ADMIN} publish app.bin",
+            f"echo '{digest}  app.bin' | sha256sum -c - >/dev/null; {admin(args)} publish app.bin",
         )
         if result != digest:
             raise RuntimeError("Uncertain release status. Read status before retrying.")
@@ -84,7 +90,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--region", default=os.getenv("BOX_REGION", "cn-shanghai"))
     parser.add_argument("--instance", default=os.getenv("BOX_INSTANCE"))
+    parser.add_argument("--private-ip", action="store_true", help="Use the temporary BOX service")
     sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("stop")
     sub.add_parser("status")
     sub.add_parser("withdraw")
     sub.add_parser("logs").add_argument("-n", type=int, default=10)
@@ -109,7 +117,9 @@ def main():
             parser.error("Rebuild the expected version before publishing")
         print(upload(a, image, run))
         return
-    cmd = ADMIN + " " + a.action
+    if a.action == "stop" and not a.private_ip:
+        parser.error("stop requires --private-ip")
+    cmd = admin(a) + " " + a.action
     if a.action == "confirm":
         if not re.fullmatch("[0-9a-f]{16}", a.boot):
             parser.error("Use the current trial boot ID")

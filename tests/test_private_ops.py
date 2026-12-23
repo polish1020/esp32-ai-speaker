@@ -1,0 +1,110 @@
+"""Exercise the BOX TLS payload protocol locally, including fragmented reads."""
+
+import hmac
+import json
+import secrets
+import struct
+import tempfile
+import time
+import unittest
+from hashlib import sha256
+from pathlib import Path
+from unittest.mock import patch
+
+from server.ops import private_ops as visit
+from test_ops import sample
+from tools import cloud_ops
+
+
+class Peer:
+    def __init__(self, key, kind, data):
+        self.key = key
+        self.body = struct.pack("!cI", kind, len(data)) + data
+        self.input = None
+        self.output = None
+
+    def sendall(self, data):
+        if self.input is None:
+            self.input = hmac.digest(self.key, data, "sha256") + self.body
+        elif self.output is None:
+            self.size, = struct.unpack("!I", data)
+            self.output = b""
+        else:
+            self.output += data
+            assert len(self.output) <= self.size
+
+    def recv(self, n):
+        n = min(n, 5)
+        part, self.input = self.input[:n], self.input[n:]
+        return part
+
+
+class PrivateOpsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        paths = patch.multiple(visit.ops, CONFIG=self.root, DATA=self.root)
+        paths.start()
+        self.addCleanup(paths.stop)
+        self.key = secrets.token_hex(32).encode()
+        self.diag = dict.fromkeys(
+            "epoch wake echo_skipped tts gaps dac_ms dac_errors touch_errors asr models tools spoken".split(), 1
+        )
+
+    def report(self, row, key=None):
+        client = Peer(key or self.key, b"R", json.dumps(row).encode())
+        visit.transfer(client, self.key)
+        return json.loads(client.output) if client.output else None
+
+    def test_auth_and_redaction(self):
+        self.assertIsNone(self.report(sample(), b"invalid"))
+        self.assertFalse((self.root / "events.db").exists())
+        for diag in (dict(self.diag, text="no"), dict(self.diag, gaps=True),
+                     dict(self.diag, asr=-1), {}, "text"):
+            with self.assertRaises(ValueError):
+                self.report(dict(sample(), diag=diag))
+        self.assertFalse((self.root / "events.db").exists())
+        self.assertEqual(self.report(sample()), {})
+
+    def test_stop_scoped_to_conversation(self):
+        row = dict(sample(), state="Listening", diag=self.diag)
+        self.assertEqual(self.report(row), {})
+        with patch("sys.argv", ["private_ops.py", "stop"]):
+            visit.main()
+        answer = self.report(row)
+        self.assertEqual(answer["boot"], row["boot"])
+        self.assertEqual(answer["epoch"], 1)
+        self.assertEqual(self.report(dict(row, pending=True)), {})
+        self.assertEqual(self.report(dict(row, state="Idle")), {})
+        self.assertEqual(self.report(dict(row, boot="a" * 16)), {})
+        self.assertEqual(self.report(dict(row, diag=dict(self.diag, epoch=2))), {})
+        with patch("time.time", return_value=answer["expires"]):
+            self.assertEqual(self.report(row), {})
+
+    def test_image_bound_to_live_release(self):
+        image = b"fake firmware" * 5000
+        digest = sha256(image).hexdigest()
+        entry = dict(sha=digest, expires=int(time.time()) + 30)
+        (self.root / "release.json").write_text(json.dumps(entry))
+        path = self.root / "app.bin"
+        path.write_bytes(image)
+
+        def fetch(request):
+            client = Peer(self.key, b"I", request.encode())
+            visit.transfer(client, self.key)
+            return client.output
+
+        self.assertIsNone(fetch("a" * 64))
+        self.assertEqual(fetch(digest), image)
+        with patch("time.time", return_value=entry["expires"]):
+            self.assertIsNone(fetch(digest))
+        path.write_bytes(b"modified")
+        self.assertIsNone(fetch(digest))
+
+    def test_existing_admin_is_default(self):
+        self.assertEqual(cloud_ops.admin(None), cloud_ops.ADMIN)
+        with patch("sys.argv", ["cloud_ops", "--instance", "test", "--private-ip", "stop"]), \
+                patch.object(cloud_ops, "run", return_value="ok") as run:
+            cloud_ops.main()
+        self.assertEqual(run.call_args.args[1], "python3 -I /opt/box-visit/private_ops.py stop")

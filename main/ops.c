@@ -1,5 +1,7 @@
 // Outbound-only management. No serial logs, transcripts, arbitrary URLs or commands.
 #include "ops.h"
+#include "local.h"
+extern atomic_uint touch_errors;
 #include "update_policy.h"
 #include "esp_app_desc.h"
 #include "esp_crt_bundle.h"
@@ -27,6 +29,7 @@ typedef struct {
     phase_t phase;
     provider_t provider;
     bool healthy, pending;
+    uint32_t epoch;
 } state_t;
 static QueueHandle_t logs, states;
 static atomic_uint last_frame, lost;
@@ -55,7 +58,7 @@ void ops_snapshot(const session_t *s, bool pending, bool healthy) {
         ops_log(s->phase == IDLE ? "idle" : s->phase == LISTENING ? "listening" : "speaking");
         previous = s->phase;
     }
-    state_t snap = {s->phase, s->provider, healthy, pending};
+    state_t snap = {s->phase, s->provider, healthy, pending, s->epoch};
     xQueueOverwrite(states, &snap);
 }
 
@@ -311,8 +314,10 @@ static void process(cJSON *obj, state_t s) {
         static int last;
         const char *target = field(obj, "boot");
         time_t now = time(NULL);
-        if (target && !strcmp(target, boot) && stop->valueint > last && stop->valueint <= now + 2 &&
-            stop->valueint + 20LL > now && s.phase != IDLE && post((speaker_event_t){.kind = STOP}))
+        cJSON *epoch = cJSON_GetObjectItemCaseSensitive(obj, "epoch");
+        if (cJSON_IsNumber(epoch) && epoch->valuedouble == s.epoch && s.epoch &&
+            target && !strcmp(target, boot) && stop->valueint > last && stop->valueint <= now + 2 &&
+            stop->valueint + 20LL > now && s.phase != IDLE && post((speaker_event_t){.kind = STOP, .epoch = s.epoch}))
             last = stop->valueint;
         return;
     }
@@ -361,16 +366,25 @@ static bool heartbeat(state_t s) {
     }
     if (pos < 0 || pos + 3 > sizeof report)
         return false;
-    strcpy(report + pos, "]}");
     int n = 0;
     bool ok;
     if (direct()) {
+        int extra = snprintf(report + pos, sizeof report - pos,
+            "],\"diag\":{\"epoch\":%u,\"wake\":%u,\"echo_skipped\":%u,\"tts\":%u,"
+            "\"gaps\":%u,\"dac_ms\":%u,\"dac_errors\":%u,\"touch_errors\":%u,"
+            "\"asr\":%u,\"models\":%u,\"tools\":%u,\"spoken\":%u}}",
+            (unsigned)s.epoch, (unsigned)wake_hits, (unsigned)echo_skipped, (unsigned)tts_sessions,
+            (unsigned)tts_gaps, (unsigned)dac_interval_ms, (unsigned)dac_errors, (unsigned)touch_errors,
+            (unsigned)local_asr, (unsigned)local_models, (unsigned)local_tools, (unsigned)local_spoken);
+        if (extra < 0 || extra >= sizeof report - pos)
+            return false;
         esp_tls_t *tls = open_direct(NULL, &n);
         if (!tls)
             return false;
         ok = n < sizeof response && transfer(tls, response, n, false);
         esp_tls_conn_destroy(tls);
     } else {
+        strcpy(report + pos, "]}");
         esp_http_client_handle_t c = request(NULL, &n);
         if (!c)
             return false;

@@ -43,13 +43,17 @@ def transfer(conn, token):
     kind, length = struct.unpack("!cI", exact(conn, 5))
     if kind == b"R" and 0 < length <= 2048:
         row = json.loads(exact(conn, length))
-        answer = ops.record(row)
+        if type(row) is not dict:
+            raise ValueError("Invalid report")
+        diag = row.pop("diag", None)
+        answer = ops.record(row, diagnostics=diag)
         if not answer and not row["pending"]:
             cmd = ops.CONFIG / "stop.json"
             if cmd.exists():
                 stop = json.loads(cmd.read_bytes())
                 if (stop["boot"] == row["boot"] and time.time() < stop["expires"]
-                        and row["state"] != "Idle"):
+                        and row["state"] != "Idle"
+                        and stop.get("epoch") == (diag or {}).get("epoch")):
                     answer = stop
         data = json.dumps(answer).encode()
     elif kind == b"I" and length == 64:
@@ -62,7 +66,14 @@ def transfer(conn, token):
             return
     else:
         return
-    conn.sendall(struct.pack("!I", len(data)) + data)
+    # sendall applies the timeout to the whole call. Bound stalls per chunk
+    # so a healthy download can spend more than 7 seconds writing flash.
+    conn.sendall(struct.pack("!I", len(data)))
+    deadline = time.monotonic() + 180
+    for offset in range(0, len(data), 16384):
+        if time.monotonic() >= deadline:
+            raise TimeoutError()
+        conn.sendall(data[offset:offset + 16384])
 
 
 def serve():
@@ -109,6 +120,8 @@ def main():
         if time.time() - ts > 45 or row["pending"] or row["state"] == "Idle":
             raise ValueError("Need a recent active session")
         stop = {"stop": int(time.time()), "boot": row["boot"], "expires": int(time.time()) + 20}
+        if "diag" in row:
+            stop["epoch"] = row["diag"]["epoch"]
         ops.atomic(ops.CONFIG / "stop.json", json.dumps(stop).encode())
         print("Queued for this boot")
     elif len(sys.argv) == 3 and sys.argv[1] == "profile":
