@@ -227,3 +227,32 @@ test('barge-in cancels queued suffix and stale final answer',async()=>{
   assert.ok(!seen.includes('不该读')&&!seen.includes('前文不该读')&&seen.includes('新一轮'))
   c.close()
 })
+
+for (const [wake, follow, expected] of [[true, false, ['小豆']], [true, true, ['今天几号']], [false, false, []]]) {
+  test('BOX greeting, wake='+wake+', follow-up='+follow, {timeout:5000}, async t=>{
+    const token='c'.repeat(64), seen=[]
+    const app=gateway({
+      token, key:'fake',
+      asr(key, heard, ready) {
+        queueMicrotask(()=>{
+          ready()
+          if (follow) heard('今天几号',true,true)
+        })
+        return {close(){}}
+      },
+      async *tts(){yield Buffer.alloc(3840)},
+      dsh(path,q){seen.push(q);return {close(){}}}
+    })
+    app.listen(0,'127.0.0.1')
+    await once(app,'listening')
+    t.after(()=>app.close())
+    const client=new WebSocket('ws://127.0.0.1:'+app.address().port+route,
+      {headers:{Authorization:'Bearer '+token}})
+    t.after(()=>client.terminate())
+    await once(client,'open')
+    client.send(JSON.stringify({type:'session.create',wake}))
+    await once(client,'message')
+    await new Promise(resolve=>setTimeout(resolve,1350))
+    assert.deepEqual(seen,expected)
+  })
+}

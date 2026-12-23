@@ -80,7 +80,7 @@ python tools/speaker.py control IP doubao
 
 - `GET /api/status` 返回版本、应用槽、试运行状态、IP、设备设置、会话状态、音频峰值、AFE 就绪标记、SD 挂载状态、堆内存和运行时间。设备每半秒更新快照。
   `heap` 包含 PSRAM。`largest_internal` 是片内可按字节分配的最大连续空闲块（字节）。唤醒后若串口提示 `Error create websocket task`，检查是否能容纳 10240 字节的任务栈。升级旧构建目录时，确认本机 `sdkconfig` 中 `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024`，再运行 `idf.py reconfigure build`。仅修改默认配置不会覆盖已有值。
-- `POST /api/control` 接收一条文本指令。除上述命令外还有 `agent`、`voice=0..8`（小豆下次会话生效）和 `confirm`。收到 queued 表示进入队列，随后检查实际状态。
+- `POST /api/control` 接收一条文本指令。除上述命令外还有 `agent`、`local`、`voice=0..8`（云端小豆下次会话生效）和 `confirm`。收到 queued 表示进入队列，随后检查实际状态。
 - `POST /api/ota` 接收应用镜像，附带 X-SHA256。使用配套工具上传。不要把管理接口开放到公网。
 
 ## 无线更新
@@ -117,3 +117,14 @@ python tools/speaker.py status IP
 - 启动异常时先保存串口日志，核对型号、镜像、供电和报错。BOOT + RESET 可用于重新进入下载模式。
 - 如需还原，在同一台未启用加密或安全启动的设备上核对本机备份大小和摘要，确认会覆盖全部现有数据后执行 `python -m esptool --chip esp32s3 -p PORT write_flash 0 .local/factory-v2.bin`。
 - 没有可用备份时参考 [微雪对应版本固件与恢复说明](https://docs.waveshare.net/ESP32-S3-Touch-LCD-1.85C/Firmware-Flashing/)。区分 V1 和 V2。
+
+## 本地小豆和云端小豆
+
+本地小豆在 BOX 上运行 ESP-Claw 的精简 C 版本。设备负责本次会话最近六轮的上下文、工具校验与结果回填。唤醒后音频直达豆包流式识别，问题和工具结果发到方舟，回复交给豆包团子合成。只使用 Agent Plan 地址。云端小豆仍使用原有 DSH 工作区和会话。两个模式不共享对话记录。切换、断网或结束会话时丢弃本地上下文。没有 SD 卡也能使用。
+
+1. IDF 5.5.2 的旧构建目录需要在 menuconfig 确认 `CONFIG_COMPILER_OPTIMIZATION_PERF=y`、`CONFIG_WS_BUFFER_SIZE=4096`、`CONFIG_SR_MN_CN_MULTINET5_RECOGNITION_QUANT8=y`、`CONFIG_SR_WN_WN9_HILEXIN=y`。WebSocket 升级响应头可能超过默认的 1024 字节。应用 OTA 不会更新模型区。旧模型区只有 WakeNet 时只能触摸开始。已按本工程 V2 分区表部署的机器，先核对并备份 model 分区，再通过 USB 写入并校验同一构建的 `build/srmodels/srmodels.bin`，起点 `0xa10000`。不要擦全片或覆盖 NVS。
+2. 在本机终端运行 `python tools/speaker.py setup-local PORT --volatile`，输入支持工具调用的 Agent Plan 模型名和专属密钥。首次试用仅在本次启动有效，必须待机，已有配置时不可临时覆盖。先验证再决定是否持久保存。普通方舟 Key、Seeduplex Key 和 DSH 配对码不能替代套餐密钥。USB 配置不会修改 Wi-Fi、局域网证书或运维身份。
+3. 持久保存需在已确认固件上执行 `python tools/speaker.py setup-local PORT`。注意本板 NVS 未加密，可物理读取。用 `--clear` 删除本地配置，若设备遗失请在服务端轮换密钥。保存和清除都会重启。
+4. 待机时点底部齿轮或滑动打开设置，点服务名循环切换已配置的服务，点底部箭头返回，或用本机面板和 `python tools/speaker.py control IP local`、`python tools/speaker.py control IP agent`。会话中可说“切换到本地小豆”或“切换到云端小豆”。“切换到小豆”仍选择云端。切换时终止旧播报和旧工具请求。云端不可用时请点击切换，不自动向其他服务转发音频。
+5. 本地模式固定团子。在时钟页说“小豆”，识别连接就绪后约 1.2 秒内没有收到问题就交给模型问候。轻点中央静默开始，再点中央停止。单独的“再见”在播报结束后退出，插话取消退出，“结束对话”不会触发退出。播完后 45 秒无交互退出。
+6. 本机 HTTPS 状态中 `local_configured` 表示本地模式可选，`xiaodou_wake` 表示小豆唤醒模型已加载。`local_counts` 依次为本次启动以来的识别连接就绪、模型 HTTP 成功、工具回执、完整语音入队次数。入队不代表实际听到声音。`wake_counts` 依次为待机人声段、关键词候选、成功投递的语音唤醒事件。`echo_skipped` 是判作回采而过滤的识别定稿数，包含与外放重叠的短片段，不能当成已证实的回声次数。`flush_ms` 是最近一次整屏传输耗时，单位为毫秒，不含绘制。`tts` 依次为双向合成会话数、已排入的时间戳字幕数和播放队列空等超过 80 毫秒后仍收到同轮音频的次数。`audio_timing` 依次是最近一次起播缓冲的音频时长、最近一轮写入音频间隔的最大值（前两项为毫秒）、累计仅等待结束标志的次数和音频写入失败次数。这些数据不能替代听音。远程日志与设备工具服务需支持 provider 值 `local` 后再部署，语音不依赖它们。

@@ -39,7 +39,7 @@ GitHub Issues 记录实时状态和验收结果。P0 优先排除阻碍，P1 逐
 | [#12](https://github.com/polish1020/esp32-ai-speaker/issues/12) | P2 | 完成 24 小时稳定性验收并记录可回退版本 | 其余核心路径通过 |
 | [#13](https://github.com/polish1020/esp32-ai-speaker/issues/13) | P3 | 可选 · 复核微信与大肥鱼主会话的连续性和权限 | 独立于真机调试 |
 
-暂缓 ESP-Claw、本机 Agent 编排、Lua 扩展和整机代理。当前优先级是设备直连豆包、已有 Harness 和受限设备工具。后续如需本地 Agent，模型推理仍走云端。
+本地小豆采用 ESP-Claw 的精简 C 实现。模型推理、识别与合成通过 Agent Plan，DSH 与 Seeduplex 可独立切换。Lua 扩展和整机代理仍暂缓。
 
 ## 服务器语音进展
 
@@ -73,7 +73,7 @@ GitHub Issues 记录实时状态和验收结果。P0 优先排除阻碍，P1 逐
 
 ## 交给本地会话
 
-> 继续这个仓库的音箱调试。先看 docs/TODO.md、docs/HANDOFF.md 和 docs/OPERATIONS.md，查 Git 状态及相关 Issue，保留本地改动。从 #1 开始，先做环境、板型、串口、安全状态、备份和校验。未确认板型、备份及写入授权前保持只读。通过后分阶段做 #2、#3。只记录实际观察，凭据在本地隐藏输入。不要提前切换云端模拟器，不改微信配置。
+> 继续微雪 BOX V2 调试。先看 docs/TODO.md、docs/HANDOFF.md 和 docs/OPERATIONS.md，核对 Git 状态、Issue 和最新实测。已备份、首刷、配网及配对的设备勿重做。保留本地修改和管理身份。只记录实际观察，凭据在本地隐藏输入。不要提前切换云端模拟器，不改微信配置。
 
 ## 每次验收记录
 

@@ -266,7 +266,7 @@ static void task(void *arg) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         if (time(NULL) < 1704067200 || now_ms() < earliest ||
             (now_ms() < next && !uxQueueMessagesWaiting(logs)) || control_updating() ||
-            !xQueuePeek(states, &s, 0))
+            !xQueuePeek(states, &s, 0) || (s.provider == LOCAL && s.phase != IDLE))
             continue;
         bool ok = heartbeat(s);
         earliest = now_ms() + (s.pending ? 5000 : ok ? 8000 : 15000);

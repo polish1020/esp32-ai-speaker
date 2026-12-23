@@ -7,3 +7,6 @@ Upstream notices are retained. Local changes are marked in the source.
 main/fonts/caption.2bpp is a bitmap subset derived from Noto Sans SC,
 Copyright 2014-2021 Adobe (http://www.adobe.com/), under the SIL Open Font
 License, Version 1.1. See main/fonts/OFL.txt and tools/make_caption_font.py.
+
+main/esp_claw/agent.c adapts Espressif ESP-Claw v0.2.0 (Apache-2.0).
+See main/esp_claw/README.md and main/esp_claw/LICENSE.

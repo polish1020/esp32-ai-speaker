@@ -22,6 +22,9 @@ typedef enum {
     PLAY_END,
     FAREWELL_END,
     FAILURE,
+    LOCAL_READ,
+    LOCAL_SET_VOLUME,
+    LOCAL_SET_LIGHT,
     VOICE_READY
 } event_kind_t;
 typedef struct {
@@ -38,7 +41,9 @@ void control_init(void);
 void control_poll(void);
 void publish_status(const session_t *s, int vol, int light, bool sd, const char *ip, bool ready);
 void voice_init(void);
-bool voice_start(uint32_t epoch, provider_t provider);
+extern atomic_uint wake_vad, wake_candidates, wake_hits;
+bool voice_xiaodou_wake(void);
+bool voice_start(uint32_t epoch, provider_t provider, bool keyword);
 bool cloud_configured(provider_t provider);
 extern atomic_int channel_peak[4], agent_voice;
 #define VOICE_COUNT 9

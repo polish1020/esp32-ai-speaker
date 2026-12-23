@@ -1,0 +1,275 @@
+// 360 px round LVGL face. Only the UI task reads or mutates these objects.
+#include "dial.h"
+#include "lvgl.h"
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+
+LV_FONT_DECLARE(caption_font)
+#define BG 0x071421
+#define WHITE 0xf3fafb
+#define MINT 0x7cebd0
+#define MUTED 0x9fb7cb
+#define PANEL 0x13293a
+#define BLUE 0x8bc6ff
+static lv_obj_t *screen, *clock_text, *date_text, *subtitle, *mode, *gear;
+static lv_obj_t *settings, *provider, *levels[2], *back;
+static dial_action_cb callback;
+static phase_t phase;
+static bool busy, online, open;
+static int volume, light, level, frame;
+static uint32_t changed, last_frame, touched;
+static unsigned taps;
+static lv_point_t down;
+static char words[128];
+
+static void show(lv_obj_t *obj, bool visible) {
+    if (visible)
+        lv_obj_clear_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+}
+
+static lv_obj_t *label(lv_obj_t *parent, int x, int y, const lv_font_t *font, uint32_t color) {
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(l, LV_ALIGN_CENTER, x - 180, y - 180);
+    lv_label_set_text(l, "");
+    return l;
+}
+
+static void set(lv_obj_t *l, const char *value) {
+    if (strcmp(lv_label_get_text(l), value))
+        lv_label_set_text(l, value);
+}
+
+static void pill(lv_draw_ctx_t *ctx, int x, int y, int w, int h, uint32_t color) {
+    lv_area_t a = {x-w/2, y-h/2, x-w/2+w-1, y-h/2+h-1};
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.radius = LV_RADIUS_CIRCLE;
+    d.bg_color = lv_color_hex(color);
+    lv_draw_rect(ctx, &d, &a);
+}
+
+static void arc(lv_draw_ctx_t *ctx, int y, int r, int width, int a, int b, uint32_t color) {
+    lv_point_t center = {180, y};
+    lv_draw_arc_dsc_t d;
+    lv_draw_arc_dsc_init(&d);
+    d.width = width;
+    d.color = lv_color_hex(color);
+    d.rounded = true;
+    lv_draw_arc(ctx, &d, &center, r, a, b);
+}
+
+static void bean(lv_draw_ctx_t *ctx, int y, uint32_t color) {
+    pill(ctx, 180, y, 66, 49, color);
+    pill(ctx, 170, y, 6, 14, BG);
+    pill(ctx, 190, y, 6, 14, BG);
+    pill(ctx, 179, y-29, 5, 12, color);
+    pill(ctx, 187, y-35, 17, 9, color);
+    pill(ctx, 170, y-33, 12, 7, color);
+}
+
+static void paint(lv_event_t *ev) {
+    lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(ev);
+    if (open) {
+        pill(ctx, 180, 107, 228, 48, PANEL);
+        for (int row = 0; row < 2; ++row) {
+            int y = 177 + row*65, v = row ? light : volume;
+            pill(ctx, 64, y, 48, 48, PANEL);
+            pill(ctx, 296, y, 48, 48, PANEL);
+            pill(ctx, 64, y, 18, 3, WHITE);
+            pill(ctx, 296, y, 18, 3, WHITE);
+            pill(ctx, 296, y, 3, 18, WHITE);
+            pill(ctx, 180, y+14, 146, 6, PANEL);
+            int filled = 146*v/100;
+            if (filled)
+                pill(ctx, 107+filled/2, y+14, filled, 6, row ? BLUE : MINT);
+        }
+        return;
+    }
+    if (phase == IDLE) {
+        arc(ctx, 180, 168, 2, 0, 360, PANEL);
+        for (int i = 0; i < 60; ++i) {
+            int x = 180 + lv_trigo_sin(i*6)*160/32768;
+            int y = 180 - lv_trigo_sin(i*6+90)*160/32768;
+            int dot = i%5 ? 3 : 6;
+            pill(ctx, x, y, dot, dot, i%5 ? 0x29445b : 0x60839b);
+        }
+        bean(ctx, 92, online ? MINT : MUTED);
+        pill(ctx, 180, 286, 48, 48, PANEL);
+        return;
+    }
+    uint32_t color = phase == SPEAKING ? BLUE : busy ? 0xffc686 : MINT;
+    for (int i = 0; i < 3; ++i) {
+        int p = (frame + 8*i)%24;
+        int r = 38 + p + level*p/24;
+        arc(ctx, 100, r, 2, 0, 360, p < 7 ? 0x316876 : p < 15 ? 0x204656 : 0x112e40);
+    }
+    bean(ctx, 100, color);
+    for (int i = -7; i <= 7; ++i) {
+        int h = 4 + (level + 1)*(8 - abs(i))*(36000 + lv_trigo_sin((frame*30+i*55+720)%360))/390000;
+        pill(ctx, 180+i*10, 222, 5, h, color);
+    }
+}
+
+static void menu(bool visible) {
+    if (open == visible)
+        return;
+    open = visible;
+    touched = lv_tick_get();
+    show(settings, open);
+    show(clock_text, !open && phase == IDLE);
+    show(date_text, !open && phase == IDLE);
+    show(gear, !open && phase == IDLE);
+    show(subtitle, !open);
+    show(mode, !open && phase != IDLE);
+    lv_obj_invalidate(screen);
+}
+
+static void touch(lv_event_t *ev) {
+    lv_indev_t *input = lv_indev_get_act();
+    if (!input)
+        return;
+    lv_point_t p;
+    lv_indev_get_point(input, &p);
+    if (lv_event_get_code(ev) == LV_EVENT_PRESSED) {
+        down = p;
+        touched = lv_tick_get();
+        return;
+    }
+    ++taps;
+    int dx = p.x - down.x, dy = p.y - down.y;
+    if (abs(dx) > 45 || abs(dy) > 45) {
+        if (phase == IDLE)
+            menu(!open);
+        return;
+    }
+    if (open) {
+        if (p.y >= 278)
+            menu(false);
+        else if (p.y >= 80 && p.y < 139)
+            callback(DIAL_PROVIDER, 0);
+        else if (p.y >= 146 && p.y < 273 && (p.x < 102 || p.x > 258)) {
+            bool sound = p.y < 210;
+            int next = adjust_level(sound ? volume : light, p.x < 102 ? -5 : 5, sound ? 0 : 5);
+            callback(sound ? DIAL_VOLUME : DIAL_LIGHT, next);
+        }
+    } else if (phase == IDLE && p.y >= 253 && abs(p.x - 180) < 45)
+        menu(true);
+    else
+        callback(phase == IDLE && lv_tick_elaps(touched) >= 700 ? DIAL_TONE : DIAL_TAP, 0);
+}
+
+void dial_init(dial_action_cb action) {
+    callback = action;
+    screen = lv_scr_act();
+    lv_obj_clear_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(screen, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(screen, lv_color_hex(BG), 0);
+    lv_obj_add_event_cb(screen, paint, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_add_event_cb(screen, touch, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(screen, touch, LV_EVENT_RELEASED, NULL);
+    clock_text = label(screen, 180, 166, &lv_font_montserrat_48, WHITE);
+    lv_obj_set_style_text_letter_space(clock_text, 2, 0);
+    date_text = label(screen, 180, 217, &caption_font, MUTED);
+    gear = label(screen, 180, 286, &lv_font_montserrat_28, MUTED);
+    set(gear, LV_SYMBOL_SETTINGS);
+    mode = label(screen, 180, 185, &caption_font, MINT);
+    show(mode, false);
+    subtitle = label(screen, 180, 284, &caption_font, WHITE);
+    lv_obj_set_size(subtitle, 218, 74);
+    lv_obj_set_style_text_line_space(subtitle, 3, 0);
+    lv_label_set_long_mode(subtitle, LV_LABEL_LONG_WRAP);
+    settings = lv_obj_create(screen);
+    lv_obj_remove_style_all(settings);
+    lv_obj_set_size(settings, 360, 360);
+    lv_obj_clear_flag(settings, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    set(label(settings, 180, 50, &caption_font, WHITE), "设置");
+    provider = label(settings, 180, 107, &caption_font, MINT);
+    set(label(settings, 265, 107, &lv_font_montserrat_18, MUTED), LV_SYMBOL_RIGHT);
+    for (int i = 0; i < 2; i++)
+        levels[i] = label(settings, 180, 166+i*65, &caption_font, WHITE);
+    back = label(settings, 180, 305, &lv_font_montserrat_28, MUTED);
+    set(back, LV_SYMBOL_DOWN);
+    show(settings, false);
+}
+
+void dial_message(const char *text) {
+    changed = lv_tick_get();
+    size_t len = strlen(text);
+    if (len >= sizeof words) {
+        text += len - sizeof words + 1;
+        while (((unsigned char)*text & 0xc0) == 0x80)
+            ++text;
+    }
+    strcpy(words, text);
+}
+
+void dial_update(const session_t *s, const struct tm *local, bool connected, int vol, int brightness) {
+    char buf[96];
+    bool redraw = phase != s->phase || busy != s->working || online != connected ||
+                  (open && (volume != vol || light != brightness));
+    phase = s->phase;
+    busy = s->working;
+    online = connected;
+    volume = vol;
+    light = brightness;
+    if (open && (lv_tick_elaps(touched) > 30000 || phase != IDLE))
+        menu(false);
+    if (redraw) {
+        show(clock_text, !open && phase == IDLE);
+        show(date_text, !open && phase == IDLE);
+        show(gear, !open && phase == IDLE);
+        show(mode, !open && phase != IDLE);
+        lv_obj_invalidate(screen);
+    }
+    if (open) {
+        set(provider, s->provider == LOCAL ? "本地小豆" : s->provider == AGENT ? "云端小豆" : "豆包");
+        snprintf(buf, sizeof buf, "音量   %d", vol);
+        set(levels[0], buf);
+        snprintf(buf, sizeof buf, "亮度   %d", brightness);
+        set(levels[1], buf);
+        return;
+    }
+    if (phase == IDLE) {
+        const char *week[] = {"日","一","二","三","四","五","六"};
+        bool synced = local->tm_year >= 124;
+        if (synced)
+            strftime(buf, sizeof buf, "%H:%M", local);
+        set(clock_text, synced ? buf : "--:--");
+        if (synced)
+            snprintf(buf, sizeof buf, "%d月%d日  周%s", local->tm_mon+1, local->tm_mday, week[local->tm_wday]);
+        bool notice = words[0] && lv_tick_elaps(changed) < 3200;
+        set(date_text, notice ? words : !online ? "网络未连接" : synced ? buf : "正在校时");
+        set(subtitle, "");
+        return;
+    }
+    set(mode, phase == SPEAKING ? "正在说话" : busy ? "正在思考" : "我在听");
+    const char *text = lv_tick_elaps(changed) < 6500 || busy ? words : "";
+    if (!strcmp(text, "我在听"))
+        text = "";
+    unsigned count = _lv_txt_get_encoded_length(text);
+    if (count > 29)
+        text += _lv_txt_encoded_get_byte_id(text, count - 29);
+    set(subtitle, text);
+}
+
+void dial_meter(int mic, int reference) {
+    if (open || phase == IDLE || lv_tick_elaps(last_frame) < 100)
+        return;
+    last_frame = lv_tick_get();
+    frame = (frame+1)%24;
+    int strength = phase == SPEAKING ? reference*8 : busy ? 0 : mic;
+    int next = strength > 3200 ? 20 : strength/160;
+    level = next > level ? next : level*3/4;
+    lv_area_t a = {95, 14, 265, 239};
+    lv_obj_invalidate_area(screen, &a);
+}
+
+bool dial_settings(void) { return open; }
+unsigned dial_taps(void) { return taps; }

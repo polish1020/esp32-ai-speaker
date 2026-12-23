@@ -1,4 +1,5 @@
 #include "ops.h"
+#include "local.h"
 #include "speaker.h"
 #include "device_tools.h"
 #include "esp_board_init.h"
@@ -10,7 +11,7 @@
 #include "nvs.h"
 #include <time.h>
 
-LV_FONT_DECLARE(caption_font)
+#include "dial.h"
 
 QueueHandle_t events;
 atomic_int agent_voice = 8;
@@ -19,8 +20,6 @@ static nvs_handle_t prefs;
 static bool sd, ready;
 static char address[24] = "Offline";
 static uint8_t volume = 32, brightness = 65;
-static lv_obj_t *face, *clock_label, *date_label, *detail, *meter, *service, *network;
-static int64_t message_end;
 
 static bool mount_sd(void) {
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
@@ -37,56 +36,41 @@ static bool mount_sd(void) {
     return err == ESP_OK;
 }
 
-static lv_obj_t *label(int y, uint32_t color, const lv_font_t *font) {
-    lv_obj_t *l = lv_label_create(face);
-    lv_obj_set_style_text_font(l, font, 0);
-    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
-    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(l, LV_ALIGN_CENTER, 0, y);
-    lv_label_set_text(l, "");
-    return l;
+static const char *service_name(provider_t p) {
+    return p == LOCAL ? "本地小豆" : p == AGENT ? "云端小豆" : "豆包";
 }
 
-static void tap(lv_event_t *ev) {
-    if (lv_event_get_target(ev) == service)
-        post((speaker_event_t){.kind = SELECT, .value = session.provider == AGENT ? DOUBAO : AGENT});
-    else if (lv_event_get_code(ev) == LV_EVENT_SHORT_CLICKED)
-        post((speaker_event_t){.kind = session.phase == IDLE ? WAKE : STOP});
-    else
-        post((speaker_event_t){.kind = TONE});
+static const char *setup_hint(provider_t p) {
+    return p == LOCAL ? "请用 USB 配置本地小豆" :
+           p == AGENT ? "云端小豆尚未配对" : "豆包尚未配置";
 }
 
-static void draw_face(void) {
-    face = lv_scr_act();
-    lv_obj_set_style_bg_color(face, lv_color_hex(0x081521), 0);
-    lv_obj_clear_flag(face, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(face, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(face, tap, LV_EVENT_SHORT_CLICKED, NULL);
-    lv_obj_add_event_cb(face, tap, LV_EVENT_LONG_PRESSED, NULL);
-    service = label(-123, 0x77e8cb, &caption_font);
-    lv_obj_add_flag(service, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_ext_click_area(service, 12);
-    lv_obj_add_event_cb(service, tap, LV_EVENT_SHORT_CLICKED, NULL);
-    clock_label = label(-66, 0xf4f8fa, &lv_font_montserrat_48);
-    date_label = label(-23, 0x9daec0, &lv_font_montserrat_14);
-    meter = lv_bar_create(face);
-    lv_obj_set_size(meter, 176, 6);
-    lv_obj_align(meter, LV_ALIGN_CENTER, 0, 5);
-    lv_obj_set_style_bg_color(meter, lv_color_hex(0x77e8cb), LV_PART_INDICATOR);
-    detail = label(53, 0xf4f8fa, &caption_font);
-    lv_obj_set_size(detail, 264, 66);
-    lv_label_set_long_mode(detail, LV_LABEL_LONG_DOT);
-    network = label(116, 0x81b8f5, &lv_font_montserrat_14);
+static provider_t next_provider(void) {
+    for (int i = 1; i < 3; ++i) {
+        provider_t next = (session.provider + i) % 3;
+        if (cloud_configured(next))
+            return next;
+    }
+    return session.provider == AGENT ? DOUBAO : AGENT;
 }
 
-static void message(const char *text) {
-    lv_label_set_text(detail, text);
-    message_end = now_ms() + 4500;
+static void touch_action(dial_action_t action, int value) {
+    speaker_event_t e = {.value = value};
+    switch (action) {
+    case DIAL_TAP: e.kind = session.phase == IDLE ? WAKE : STOP; break;
+    case DIAL_TONE: e.kind = TONE; break;
+    case DIAL_PROVIDER: e.kind = SELECT; e.value = next_provider(); break;
+    case DIAL_VOLUME: e.kind = VOLUME; break;
+    case DIAL_LIGHT: e.kind = BACKLIGHT; break;
+    }
+    post(e);
 }
+
+static void message(const char *text) { dial_message(text); }
 
 static bool save(const char *name, uint8_t v) {
     if (nvs_set_u8(prefs, name, v) != ESP_OK || nvs_commit(prefs) != ESP_OK) {
-        message("Settings not saved");
+        message("设置未保存");
         return false;
     }
     return true;
@@ -119,27 +103,40 @@ static void stop(void) {
 static void handle(speaker_event_t e) {
     if (e.epoch && e.epoch != session.epoch)
         return;
+    if (e.stream && !voice_stream_current(e.stream))
+        return;
     switch (e.kind) {
-    case WAKE:
-        if (session.phase != IDLE) {
-            stop();
+    case LOCAL_READ:
+    case LOCAL_SET_VOLUME:
+    case LOCAL_SET_LIGHT: {
+        if (session.provider != LOCAL || session.phase == IDLE)
             break;
-        }
+        const char *error = NULL;
+        if (e.kind == LOCAL_SET_VOLUME)
+            error = set_level(VOLUME, e.value);
+        else if (e.kind == LOCAL_SET_LIGHT)
+            error = set_level(BACKLIGHT, e.value);
+        local_tool_reply(&e, error, volume, brightness);
+        break;
+    }
+    case WAKE:
+        if (session.phase != IDLE || dial_settings())
+            break;
         if (!ready) {
-            message("Mic not ready");
+            message("麦克风准备中");
             break;
         }
         if (!cloud_configured(session.provider)) {
-            message(session.provider == AGENT ? "Pair Agent over USB" : "Set Doubao key over USB");
+            message(setup_hint(session.provider));
             break;
         }
         if (!control_voice(true)) {
-            message("Updating");
+            message("更新中");
             break;
         }
         ops_log("wake");
         session_listen(&session, now_ms());
-        if (!voice_start(session.epoch, session.provider)) {
+        if (!voice_start(session.epoch, session.provider, e.value != 0)) {
             session_stop(&session);
             message("请检查网络、时间和密钥");
         } else
@@ -152,38 +149,39 @@ static void handle(speaker_event_t e) {
     case STOP:
         ops_log("stop");
         stop();
-        message("Idle");
+        message("");
         break;
     case TONE:
         stop();
         test_tone();
-        message("Speaker test");
+        message("");
         break;
     case BACKLIGHT:
     case VOLUME:
         if (set_level(e.kind, e.value))
-            message("Setting failed");
+            message("设置失败");
         break;
     case SET_VOICE:
         if (e.value >= 0 && e.value < VOICE_COUNT && save("agentvoice", e.value)) {
             agent_voice = e.value;
-            message("Voice saved for next session");
+            message("音色将在下次对话生效");
         } else
-            message("Voice setting failed");
+            message("音色设置失败");
         break;
     case SELECT:
         if (session.provider != e.value) {
             bool resume = session.phase != IDLE;
             if (!cloud_configured(e.value)) {
                 stop();
-                message(e.value == AGENT ? "Pair Agent over USB" : "Set Doubao key over USB");
+                message(setup_hint(e.value));
                 break;
             }
             voice_stop();
             device_tools_cancel();
             session_switch(&session, e.value);
-            save("service", e.value);
-            message(e.value == AGENT ? "小豆" : "豆包");
+            if (e.value != LOCAL || local_persistent())
+                save("service", e.value);
+            message(service_name(e.value));
             if (resume)
                 handle((speaker_event_t){.kind = WAKE});
         }
@@ -209,14 +207,14 @@ static void handle(speaker_event_t e) {
             case QUIETER:
                 handle((speaker_event_t){.kind = VOLUME,
                                          .value = adjust_level(volume, act == LOUDER ? 10 : -10, 0)});
-                message("Volume adjusted");
+                message("音量已调整");
                 break;
             case BRIGHTER:
             case DIMMER:
                 handle((speaker_event_t){.kind = BACKLIGHT,
                                          .value =
                                              adjust_level(brightness, act == BRIGHTER ? 10 : -10, 5)});
-                message("Brightness adjusted");
+                message("亮度已调整");
                 break;
             default:
                 message(e.text);
@@ -267,7 +265,7 @@ static void poll_device_call(void) {
         break;
     case TOOL_STOP:
         stop();
-        message("Idle");
+        message("");
         break;
     case TOOL_STATUS:
         break;
@@ -279,20 +277,7 @@ static void tick(void) {
     time_t t = time(NULL);
     struct tm local;
     localtime_r(&t, &local);
-    char when[36] = "--:--", day[36] = "Waiting for NTP";
-    if (local.tm_year >= 124) {
-        strftime(when, sizeof when, "%H:%M", &local);
-        strftime(day, sizeof day, "%a   %Y / %m / %d", &local);
-    }
-    lv_label_set_text(clock_label, when);
-    lv_label_set_text(date_label, day);
-    lv_label_set_text_fmt(service, "%s  /  %s", session.provider == AGENT ? "小豆" : "豆包",
-                          phase_name(session.phase));
-    lv_label_set_text_fmt(network, "%s   %s", address, sd ? "SD" : "");
-    if (now_ms() > message_end)
-        lv_label_set_text(detail, session.working ? "正在处理…"
-                                  : ready         ? "说“嗨，乐鑫”或轻点屏幕\n长按测试扬声器"
-                                                  : "正在启动音频");
+    dial_update(&session, &local, strcmp(address, "Offline") != 0, volume, brightness);
     publish_status(&session, volume, brightness, sd, address, ready);
 }
 
@@ -305,7 +290,7 @@ void app_main(void) {
     nvs_get_u8(prefs, "vol", &volume);
     nvs_get_u8(prefs, "light", &brightness);
     nvs_get_u8(prefs, "service", &selected);
-    session.provider = selected == AGENT ? AGENT : DOUBAO;
+    session.provider = selected <= LOCAL ? selected : DOUBAO;
     if (brightness < 5 || brightness > 100)
         brightness = 65;
     if (volume > 100)
@@ -318,19 +303,21 @@ void app_main(void) {
     ESP_ERROR_CHECK(EXIO_Init());
     LCD_Init();
     LVGL_Init();
-    draw_face();
+    dial_init(touch_action);
     Set_Backlight(brightness);
     esp_audio_set_play_vol(volume);
     sd = mount_sd();
     device_tools_init();
     control_init();
     voice_init();
+    vTaskPrioritySet(NULL, 4);
     int64_t next = 0;
     for (;;) {
         speaker_event_t event;
         for (int i = 0; i < 12 && xQueueReceive(events, &event, 0); i++)
             handle(event);
         if (session_expire(&session, now_ms())) {
+            message("");
             ops_log("timeout");
             device_tools_cancel();
             voice_stop();
@@ -341,9 +328,9 @@ void app_main(void) {
         control_poll();
         if (now_ms() >= next) {
             tick();
-            next = now_ms() + 500;
+            next = now_ms() + 180;
         }
-        lv_bar_set_value(meter, mic_peak * 100 / 32768, LV_ANIM_OFF);
+        dial_meter(mic_peak, ref_peak);
         lv_timer_handler();
         vTaskDelay(pdMS_TO_TICKS(10));
     }

@@ -1,0 +1,12 @@
+#pragma once
+#include "session.h"
+#include <time.h>
+
+typedef enum { DIAL_TAP, DIAL_TONE, DIAL_PROVIDER, DIAL_VOLUME, DIAL_LIGHT } dial_action_t;
+typedef void (*dial_action_cb)(dial_action_t action, int value);
+void dial_init(dial_action_cb action);
+void dial_message(const char *text);
+void dial_update(const session_t *session, const struct tm *local, bool online, int volume, int light);
+void dial_meter(int mic, int reference);
+bool dial_settings(void);
+unsigned dial_taps(void);

@@ -13,6 +13,6 @@ class CaptionFontTests(unittest.TestCase):
         for i, char in enumerate(alphabet):
             if not char.isspace():
                 self.assertTrue(any(font[i * stride : (i + 1) * stride]), char)
-        for name in ("main.c", "duplex.c"):
+        for name in ("main.c", "duplex.c", "dial.c", "local.c", "local_asr.c"):
             text = (Path(__file__).parents[1] / "main" / name).read_text()
             self.assertFalse(set(text) - set(alphabet) - set(map(chr, range(128))))

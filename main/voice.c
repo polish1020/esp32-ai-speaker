@@ -1,9 +1,12 @@
 #include "ops.h"
 #include "esp_log.h"
 #include "voice.h"
+#include "local.h"
 #include "esp_board_init.h"
 #include "esp_afe_sr_models.h"
 #include "esp_wn_models.h"
+#include "esp_mn_models.h"
+#include "esp_mn_speech_commands.h"
 #include "model_path.h"
 #include "esp_heap_caps.h"
 #include "mbedtls/base64.h"
@@ -13,13 +16,16 @@
 #include <time.h>
 
 atomic_int mic_peak, ref_peak;
+atomic_uint keyword_epoch;
 atomic_uint live, dropped_frames, interruptions, backlog_max;
 atomic_int active_provider, channel_peak[4];
 QueueHandle_t upstream;
 static const esp_afe_sr_iface_t *afe;
 static esp_afe_sr_data_t *engine;
 static QueueHandle_t output;
-static atomic_uint stream_id;
+// Zero denotes an unscoped event and an unprimed TTS queue.
+static atomic_uint stream_id = 1;
+atomic_uint tts_tail_waits, dac_interval_ms, dac_errors;
 typedef enum { PCM24, CHIME, END, FAREWELL } audio_kind_t;
 typedef struct {
     audio_kind_t type;
@@ -27,6 +33,27 @@ typedef struct {
     size_t count;
     int16_t *pcm;
 } packet_t;
+
+static bool queue_local(packet_t *item) {
+    int64_t deadline = now_ms() + 15000;
+    while (live == item->epoch && stream_id == item->id && now_ms() < deadline) {
+        if (xQueueSend(output, item, pdMS_TO_TICKS(100)))
+            return true;
+    }
+    return false;
+}
+
+bool queue_pcm(uint32_t epoch, uint32_t stream, const void *data, size_t bytes) {
+    packet_t b = {.id = stream, .epoch = epoch, .type = PCM24, .count = bytes / 2};
+    b.pcm = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+    if (!b.pcm)
+        return false;
+    memcpy(b.pcm, data, bytes);
+    if (queue_local(&b))
+        return true;
+    free(b.pcm);
+    return false;
+}
 
 void cut_audio(void) {
     ++stream_id;
@@ -40,10 +67,11 @@ void voice_stop(void) {
     cut_audio();
 }
 
-bool voice_start(uint32_t epoch, provider_t provider) {
+bool voice_start(uint32_t epoch, provider_t provider, bool keyword) {
     if (!cloud_configured(provider) || time(NULL) < 1704067200)
         return false;
     xQueueReset(upstream);
+    keyword_epoch = keyword ? epoch : 0;
     active_provider = provider;
     live = epoch;
     return true;
@@ -54,9 +82,12 @@ void test_tone(void) {
     xQueueSend(output, &tone, 0);
 }
 
+uint32_t voice_stream(void) { return stream_id; }
+
 bool play_delta(uint32_t epoch, const char *base64) {
-    packet_t block = {.id = stream_id, .epoch = epoch, .type = PCM24};
-    if (!base64 || live != epoch)
+    uint32_t stream = stream_id;
+    packet_t block = {.id = stream, .epoch = epoch, .type = PCM24};
+    if (!base64 || live != epoch || stream != stream_id)
         return false;
     size_t n = strlen(base64), bytes = 0;
     block.pcm = heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
@@ -78,8 +109,14 @@ bool play_delta(uint32_t epoch, const char *base64) {
 bool voice_stream_current(uint32_t stream) { return stream == stream_id; }
 
 bool finish_audio(uint32_t epoch, bool farewell) {
-    packet_t end = {.id = stream_id, .epoch = epoch, .type = farewell ? FAREWELL : END};
-    return xQueueSend(output, &end, pdMS_TO_TICKS(200)) == pdTRUE;
+    return finish_on_stream(epoch, stream_id, farewell);
+}
+
+bool finish_on_stream(uint32_t epoch, uint32_t stream, bool farewell) {
+    if (live != epoch || stream != stream_id)
+        return false;
+    packet_t end = {.id = stream, .epoch = epoch, .type = farewell ? FAREWELL : END};
+    return active_provider == LOCAL ? queue_local(&end) : xQueueSend(output, &end, pdMS_TO_TICKS(200)) == pdTRUE;
 }
 
 // The board DAC consumes interleaved stereo. One write lasts at most 20 ms.
@@ -88,7 +125,8 @@ static void play(const int16_t *mono, int count) {
     for (int i = 0; i < count; i++)
         stereo[2 * i] = stereo[2 * i + 1] = mono[i];
     gpio_set_level(GPIO_NUM_15, 1);
-    esp_audio_play(stereo, count * 4, portMAX_DELAY);
+    if (esp_audio_play(stereo, count * 4, portMAX_DELAY) != ESP_OK)
+        ++dac_errors;
 }
 
 static void playback(void *arg) {
@@ -96,15 +134,25 @@ static void playback(void *arg) {
     static const int16_t tone[] = {0, 1567,  2896,  3784,  4096,  3784,  2896,  1567,
                                    0, -1567, -2896, -3784, -4096, -3784, -2896, -1567};
     uint32_t last = 0;
+    unsigned played = 0;
+    bool streaming = false, starved = false;
+    int64_t previous_write = 0;
     int left = 0;
     for (;;) {
         packet_t b;
         if (!xQueueReceive(output, &b, pdMS_TO_TICKS(80))) {
+            if (streaming && last == stream_id) {
+                // A slow session-end event alone does not interrupt PCM.
+                starved = true;
+            }
             gpio_set_level(GPIO_NUM_15, 0);
             continue;
         }
         if (b.id != last) {
             last = b.id;
+            played = 0;
+            previous_write = 0;
+            streaming = starved = false;
             left = 0;
         }
         if (b.id == stream_id && b.type == CHIME) {
@@ -114,6 +162,9 @@ static void playback(void *arg) {
                 play(out, SAMPLES);
         } else if (b.epoch == live && b.id == stream_id && (b.type == END || b.type == FAREWELL)) {
             left = 0;
+            if (starved)
+                ++tts_tail_waits;
+            streaming = starved = false;
             // Allow the last DAC samples and an in-flight ASR start to arrive.
             // cut_audio changes stream_id immediately, even before the UI task runs.
             if (b.type == FAREWELL) {
@@ -125,7 +176,21 @@ static void playback(void *arg) {
                 post((speaker_event_t){.kind = b.type == FAREWELL ? FAREWELL_END : PLAY_END,
                                        .epoch = b.epoch, .stream = b.id});
         } else if (b.epoch == live && b.id == stream_id && b.type == PCM24) {
-            post((speaker_event_t){.kind = SPEECH, .epoch = b.epoch});
+            if (active_provider == LOCAL && !streaming) {
+                while (b.id == stream_id && b.epoch == live && tts_buffered_stream != b.id &&
+                       uxQueueSpacesAvailable(output) > 1)
+                    vTaskDelay(pdMS_TO_TICKS(5));
+                if (b.id != stream_id) {
+                    free(b.pcm);
+                    continue;
+                }
+                dac_interval_ms = 0;
+                streaming = true;
+            } else if (starved) {
+                ++tts_gaps;
+                starved = false;
+            }
+            post((speaker_event_t){.kind = SPEECH, .epoch = b.epoch, .stream = b.id});
             // Weighted 3:2 conversion for speech. Preserve residual input across deltas.
             int count = 0;
             for (size_t i = 0; i < b.count && b.id == stream_id; i++) {
@@ -136,12 +201,22 @@ static void playback(void *arg) {
                 out[count++] = (carry[1] + 2 * carry[2]) / 3;
                 left = 0;
                 if (count == SAMPLES) {
+                    if (active_provider == LOCAL) {
+                        local_output_tick(b.epoch, b.id, played);
+                        int64_t now = now_ms();
+                        if (previous_write && now - previous_write > dac_interval_ms)
+                            dac_interval_ms = now - previous_write;
+                        previous_write = now;
+                    }
                     play(out, count);
+                    played += count;
                     count = 0;
                 }
             }
-            if (count && b.id == stream_id)
+            if (count && b.id == stream_id) {
                 play(out, count);
+                played += count;
+            }
         }
         free(b.pcm);
     }
@@ -178,14 +253,84 @@ static void capture(void *arg) {
             channel_peak[ch] = peaks[ch];
         mic_peak = peaks[1] > peaks[3] ? peaks[1] : peaks[3];
         ref_peak = peaks[0];
-        // BOX V2 RMNM: speaker leakage at the mics is about 20x the analog
-        // reference at volume 32. Scale only R after sampling the raw meters.
+        // Scale only the quiet analog reference, after sampling the raw meters.
         for (int i = 0; i < n; i++) {
             int v = raw[i * 4] * 16;
             raw[i * 4] = v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : v;
         }
         afe->feed(engine, raw);
+        // Under TLS load a full DMA queue can keep both reads and feed nonblocking.
+        vTaskDelay(pdMS_TO_TICKS(3));
     }
+}
+
+// Only the AFE consumer uses MultiNet. Idle samples never enter the upstream queue.
+static const esp_mn_iface_t *mn;
+static model_iface_data_t *recognizer;
+static int16_t *samples;
+static int chunk, used;
+static bool in_speech;
+atomic_uint wake_vad, wake_candidates, wake_hits;
+
+bool voice_xiaodou_wake(void) { return recognizer != NULL; }
+
+static bool init_keyword(char *name) {
+    mn = esp_mn_handle_from_name(name);
+    if (!mn || !(recognizer = mn->create(name, 6000)))
+        return false;
+    chunk = mn->get_samp_chunksize(recognizer);
+    samples = heap_caps_malloc(chunk * sizeof(*samples), MALLOC_CAP_SPIRAM);
+    if (!samples || esp_mn_commands_alloc(mn, recognizer) != ESP_OK)
+        return false;
+    // Register just the wake word. Competing reject-only commands also won
+    // on correctly spoken two-syllable prompts on the BOX.
+    if (esp_mn_commands_add(1, "xiao dou") != ESP_OK || esp_mn_commands_update())
+        return false;
+    mn->set_det_threshold(recognizer, 0.65f);
+    return true;
+}
+
+static bool keyword_audio(const int16_t *pcm, int n) {
+    while (n > 0) {
+        int take = n < chunk - used ? n : chunk - used;
+        memcpy(samples + used, pcm, take * sizeof(*pcm));
+        used += take;
+        pcm += take;
+        n -= take;
+        if (used < chunk)
+            continue;
+        used = 0;
+        esp_mn_state_t state = mn->detect(recognizer, samples);
+        if (state == ESP_MN_STATE_DETECTED) {
+            esp_mn_results_t *r = mn->get_results(recognizer);
+            ++wake_candidates;
+            bool matched = r && r->num && r->command_id[0] == 1;
+            mn->clean(recognizer);
+            if (matched)
+                return true;
+        } else if (state == ESP_MN_STATE_TIMEOUT)
+            mn->clean(recognizer);
+    }
+    return false;
+}
+
+static bool wake_detected(const afe_fetch_result_t *frame) {
+    // App-only updates on older boards may still have just the WakeNet partition.
+    if (!recognizer)
+        return false;
+    if (frame->vad_state != VAD_SPEECH) {
+        in_speech = false;
+        return false;
+    }
+    if (!in_speech) {
+        ++wake_vad;
+        in_speech = true;
+        used = 0;
+        mn->clean(recognizer);
+        if (frame->vad_cache_size && keyword_audio(frame->vad_cache, frame->vad_cache_size / 2))
+            return true;
+    }
+    return keyword_audio(frame->data, frame->data_size / 2);
 }
 
 static void process(void *arg) {
@@ -206,11 +351,11 @@ static void process(void *arg) {
         uint32_t epoch = live;
         if (!epoch) {
             fill = 0;
-            if (result->wakeup_state == WAKENET_CHANNEL_VERIFIED ||
-                (result->wakeup_state == WAKENET_DETECTED && result->raw_data_channels == 1))
-                post((speaker_event_t){.kind = WAKE});
+            if (wake_detected(result) && !live && post((speaker_event_t){.kind = WAKE, .value = 1}))
+                ++wake_hits;
             continue;
         }
+        in_speech = false;
         if (frame.epoch != epoch) {
             frame.epoch = epoch;
             fill = 0;
@@ -218,6 +363,8 @@ static void process(void *arg) {
         for (int i = 0; i < result->data_size / 2; i++) {
             frame.pcm[fill++] = result->data[i];
             if (fill == SAMPLES) {
+                // BOX idle reference peaks below 10. Tag the frame before queueing.
+                frame.reference = ref_peak > 50;
                 if (!xQueueSend(upstream, &frame, 0)) {
                     ++dropped_frames;
                     pcm_frame_t drop;
@@ -245,7 +392,7 @@ void voice_init(void) {
     upstream = xQueueCreateStatic(200, sizeof(pcm_frame_t), storage, &frames);
     output = xQueueCreate(64, sizeof(packet_t));
     assert(upstream && output);
-    BaseType_t task = xTaskCreate(playback, "play", 5120, NULL, 6, NULL);
+    BaseType_t task = xTaskCreate(playback, "play", 5120, NULL, 13, NULL);
     ESP_ERROR_CHECK(task == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
     duplex_init();
     srmodel_list_t *models = esp_srmodel_init("model");
@@ -257,7 +404,15 @@ void voice_init(void) {
     if (!cfg)
         return;
     cfg->aec_init = true;
-    cfg->wakenet_init = true;
+    cfg->aec_mode = AEC_MODE_SR_HIGH_PERF;
+    char *name = esp_srmodel_filter(models, "mn5q8_cn", NULL);
+    cfg->wakenet_init = false;
+    if (name) {
+        cfg->vad_init = true;
+        cfg->vad_min_speech_ms = 64;
+        cfg->vad_min_noise_ms = 960;
+        cfg->vad_delay_ms = 256;
+    }
     afe = esp_afe_handle_from_config(cfg);
     engine = afe->create_from_config(cfg);
     afe_config_free(cfg);
@@ -265,7 +420,12 @@ void voice_init(void) {
         ESP_LOGE("voice", "AFE failed");
         return;
     }
-    ESP_ERROR_CHECK(xTaskCreatePinnedToCore(process, "afe", 6144, NULL, 5, NULL, 1) == pdPASS
+    if (name && !init_keyword(name)) {
+        ESP_LOGE("voice", "Failed to initialize offline wake word");
+        return;
+    }
+    ESP_LOGI("voice", "Offline wake model: %s", name ? name : "touch only");
+    ESP_ERROR_CHECK(xTaskCreatePinnedToCore(process, "afe", name ? 10240 : 6144, NULL, 5, NULL, 1) == pdPASS
                         ? ESP_OK
                         : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(xTaskCreatePinnedToCore(capture, "input", 5120, NULL, 6, NULL, 0) == pdPASS

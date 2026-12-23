@@ -1,5 +1,6 @@
 // Volcengine Seeduplex Realtime protocol. Each worker owns one WebSocket at a time.
 #include "voice.h"
+#include "local.h"
 #include "nvs.h"
 #include "esp_crt_bundle.h"
 #include "esp_websocket_client.h"
@@ -26,6 +27,8 @@ static char caption[128], current_id[128], skipped[128];
 static bool speaking_over, direct_farewell;
 
 bool cloud_configured(provider_t provider) {
+    if (provider == LOCAL)
+        return local_ready() && wire;
     return provider == AGENT ? agent_header[0] != 0 : header[0] != 0;
 }
 
@@ -69,9 +72,9 @@ static void receive_event(uint32_t epoch) {
     if (!type || !strcmp(type, "error")) {
         const char *reason = field(obj, "code");
         if (reason && !strcmp(reason, "PLAN_DISABLED"))
-            failure_reason = "Agent Plan speech disabled";
+            failure_reason = "语音服务未开通";
         else if (reason && !strcmp(reason, "HARNESS"))
-            failure_reason = "Harness unavailable";
+            failure_reason = "云端小豆暂不可用";
         failed = true;
     } else if (!strcmp(type, "agent.working")) {
         emit(epoch, WORKING, NULL);
@@ -161,7 +164,7 @@ static void run_session(uint32_t epoch) {
     bool agent = active_provider == AGENT;
     if (live != epoch)
         return;
-    failure_reason = agent ? "请检查小豆连接和配对" : "Check Doubao connection / key";
+    failure_reason = agent ? "请检查小豆连接和配对" : "请检查豆包连接和密钥";
     esp_websocket_client_config_t cfg = {
         .uri = agent ? agent_url : "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue",
         .headers = agent ? agent_header : header,
@@ -182,7 +185,8 @@ static void run_session(uint32_t epoch) {
     if (esp_websocket_client_start(ws) != ESP_OK)
         goto done;
     char create[80];
-    snprintf(create, sizeof create, "{\"type\":\"session.create\",\"voice\":%d}", (int)agent_voice);
+    snprintf(create, sizeof create, "{\"type\":\"session.create\",\"voice\":%d,\"wake\":%s}", (int)agent_voice,
+             keyword_epoch == epoch ? "true" : "false");
     int64_t deadline = now_ms() + 12000;
     bool sent = false;
     while (live == epoch && !failed && !joined && now_ms() < deadline) {
@@ -229,7 +233,10 @@ static void worker(void *arg) {
             vTaskDelay(pdMS_TO_TICKS(25));
             continue;
         }
-        run_session(epoch);
+        if (active_provider == LOCAL)
+            failure_reason = local_session(epoch, wire, MAX_MESSAGE);
+        else
+            run_session(epoch);
         if (live == epoch) {
             emit(epoch, FAILURE, failure_reason);
             while (live == epoch)
@@ -253,10 +260,12 @@ void duplex_init(void) {
         snprintf(agent_url, sizeof agent_url, "wss://%s/speaker/voice/v1", host);
         snprintf(agent_header, sizeof agent_header, "Authorization: Bearer %s\r\n", token);
     }
+    local_init(h);
     nvs_close(h);
-    if (!header[0] && !agent_header[0])
-        return;
     wire = heap_caps_malloc(MAX_MESSAGE, MALLOC_CAP_SPIRAM);
-    if (!wire || xTaskCreate(worker, "duplex", 8192, NULL, 5, NULL) != pdPASS)
+    if (!wire || xTaskCreate(worker, "duplex", 8192, NULL, 5, NULL) != pdPASS) {
+        free(wire);
+        wire = NULL;
         header[0] = agent_header[0] = 0;
+    }
 }

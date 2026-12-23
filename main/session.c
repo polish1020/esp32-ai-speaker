@@ -42,7 +42,7 @@ const char *phase_name(phase_t p) {
     return p == IDLE ? "Idle" : p == LISTENING ? "Listening" : "Speaking";
 }
 
-const char *provider_name(provider_t p) { return p == DOUBAO ? "doubao" : "agent"; }
+const char *provider_name(provider_t p) { return p == DOUBAO ? "doubao" : p == LOCAL ? "local" : "agent"; }
 
 static bool ending(const char *suffix) {
     return !*suffix || !strcmp(suffix, "。") || !strcmp(suffix, "！") || !strcmp(suffix, "？") ||
@@ -50,23 +50,28 @@ static bool ending(const char *suffix) {
 }
 
 int local_switch(const char *text) {
-    const char *phrases[] = {"切换到豆包", "切换到我的助手", "切换到小豆"};
-    for (int i = 0; i < 3; ++i) {
+    const char *phrases[] = {"切换到豆包", "切换到我的助手", "切换到小豆", "切换到本地小豆", "切换到云端小豆"};
+    for (int i = 0; i < 5; ++i) {
         size_t len = strlen(phrases[i]);
         if (strncmp(text, phrases[i], len) == 0 && ending(text + len))
-            return i ? AGENT : DOUBAO;
+            return i == 3 ? LOCAL : i ? AGENT : DOUBAO;
     }
     return -1;
 }
 
 bool is_farewell(const char *text) {
-    const char *phrases[] = {"再见", "小豆再见", "小豆，再见", "小豆,再见"};
-    for (unsigned i = 0; i < sizeof phrases / sizeof phrases[0]; ++i) {
-        size_t n = strlen(phrases[i]);
-        if (!strncmp(text, phrases[i], n) && ending(text + n))
-            return true;
+    if (!strncmp(text, "小豆", strlen("小豆"))) {
+        text += strlen("小豆");
+        while (*text) {
+            if (*text == ',' || strchr(" \t\n\r", *text))
+                ++text;
+            else if (!strncmp(text, "，", 3) || !strncmp(text, "、", 3))
+                text += 3;
+            else
+                break;
+        }
     }
-    return false;
+    return !strncmp(text, "再见", strlen("再见")) && ending(text + strlen("再见"));
 }
 
 device_action_t local_action(const char *text) {

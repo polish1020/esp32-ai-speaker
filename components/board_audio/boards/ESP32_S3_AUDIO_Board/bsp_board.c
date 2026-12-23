@@ -112,11 +112,14 @@ esp_err_t bsp_codec_adc_init(int sample_rate)
         .bits_per_sample = 32,
     };
     if (!record_dev || esp_codec_dev_open(record_dev, &fs) != ESP_CODEC_DEV_OK) return ESP_FAIL;
-    // esp_codec_dev_set_in_gain(record_dev, RECORD_VOLUME);
-    esp_codec_dev_set_in_channel_gain(record_dev, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0), RECORD_VOLUME);
-    esp_codec_dev_set_in_channel_gain(record_dev, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1), RECORD_VOLUME);
-    esp_codec_dev_set_in_channel_gain(record_dev, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(2), RECORD_VOLUME);
-    esp_codec_dev_set_in_channel_gain(record_dev, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(3), RECORD_VOLUME);
+    // BOX V2 RMNM. Leave 6 dB more headroom on both microphones before
+    // conversion. Clipping in the ADC cannot be removed by digital AEC.
+    for (int channel = 0; channel < 4; ++channel) {
+        float gain = (channel == 1 || channel == 3) ? RECORD_VOLUME - 6.0f : RECORD_VOLUME;
+        if (esp_codec_dev_set_in_channel_gain(record_dev, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(channel),
+                                              gain) != ESP_CODEC_DEV_OK)
+            return ESP_FAIL;
+    }
 
     return ret_val;
 }

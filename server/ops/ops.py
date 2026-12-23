@@ -158,7 +158,7 @@ def validate(r):
     if (
         r["slot"] not in ("ota_0", "ota_1")
         or r["state"] not in ("Idle", "Listening", "Speaking")
-        or r["provider"] not in ("agent", "doubao")
+        or r["provider"] not in ("agent", "doubao", "local")
         or type(r["pending"]) != bool
         or type(r["afe"]) != bool
         or not re.fullmatch("[a-f0-9]{16}", r["boot"])

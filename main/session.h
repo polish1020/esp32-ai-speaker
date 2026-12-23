@@ -2,7 +2,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-typedef enum { DOUBAO, AGENT } provider_t;
+typedef enum { DOUBAO, AGENT, LOCAL } provider_t;
 typedef enum { IDLE, LISTENING, SPEAKING } phase_t;
 typedef struct {
     phase_t phase;

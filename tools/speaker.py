@@ -87,6 +87,20 @@ def pair(port, host, clear, voice=False, ops=False):
     provision(port, json.dumps(fields).encode())
 
 
+def setup_local(port, clear, volatile):
+    model = key = ""
+    if not clear:
+        if not volatile:
+            print("设备 NVS 未加密，请使用专用限额密钥。")
+        model = input("Agent Plan 模型名 [deepseek-v4.1-flash]: ").strip() or "deepseek-v4.1-flash"
+        key = getpass.getpass("Agent Plan API Key: ").strip()
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,95}", model) or not re.fullmatch(
+            r"[A-Za-z0-9._-]{16,191}", key
+        ):
+            raise ValueError("Check model and Agent Plan key.")
+    provision(port, json.dumps(dict(local_model=model, local_plan=key, volatile=volatile)).encode())
+
+
 def provision(port, line):
     import serial
 
@@ -98,8 +112,11 @@ def provision(port, line):
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
             message = dev.readline()
+            if b"LOCAL_READY" in message:
+                print("Ready for this boot only.")
+                return
             if b"SETUP_OK" in message:
-                print("Saved. Check the screen for the IP address after reboot.")
+                print("Saved. Check the router or USB network log for the IP address after reboot.")
                 return
             if b"SETUP_ERROR" in message:
                 raise ValueError("Device rejected settings.")
@@ -109,7 +126,7 @@ def provision(port, line):
 
 
 def valid_command(command):
-    if command in ("stop", "doubao", "agent", "tone", "confirm"):
+    if command in ("stop", "doubao", "agent", "local", "tone", "confirm"):
         return True
     if re.fullmatch(r"voice=[0-8]", command):
         return True
@@ -242,6 +259,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("setup").add_argument("port")
+    local = sub.add_parser("setup-local")
+    local.add_argument("port")
+    flags = local.add_mutually_exclusive_group()
+    flags.add_argument("--clear", action="store_true")
+    flags.add_argument("--volatile", action="store_true")
     pairing = sub.add_parser("pair")
     mode = pairing.add_mutually_exclusive_group()
     mode.add_argument("--ops", action="store_true", help="Pair remote logs and OTA")
@@ -261,6 +283,8 @@ def main():
     args = parser.parse_args()
     if args.action == "setup":
         return setup(args.port)
+    if args.action == "setup-local":
+        return setup_local(args.port, args.clear, args.volatile)
     if args.action == "pair":
         return pair(args.port, args.host, args.clear, args.voice, args.ops)
     dev = Speaker(args.ip)
@@ -272,7 +296,7 @@ def main():
     elif args.action == "control":
         if not valid_command(args.command):
             parser.error(
-                "Expected tone, stop, doubao, agent, confirm, voice=0..8, volume=0..100 or brightness=5..100"
+                "Expected tone, stop, doubao, agent, local, confirm, voice=0..8, volume=0..100 or brightness=5..100"
             )
         print(dev.request("control", args.command.encode()))
     elif args.action == "ota":

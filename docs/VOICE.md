@@ -23,7 +23,7 @@ python tools/speaker.py panel DEVICE_IP
 
 1. setup 的 Key 仅用于直连 Seeduplex。只用小豆可以留空，重新 setup 会覆盖之前的直连 Key。
 2. pair --voice 使用服务器 /etc/speaker-bridge/voice.key 的 64 位十六进制令牌。在自己的安全终端读取后通过隐藏提示粘贴，避免屏幕共享、日志和聊天记录。无需将套餐密钥或 DSH 登录信息写入音箱。当前 NVS 未加密，遗失时请轮换令牌并重启 speaker-voice。
-3. 看到 agent_configured 为 true 后，在本机面板选“小豆 DSH”或点屏幕顶部服务名切换到 agent。轻触中央或说“嗨，乐鑫”，第一次等 Listening 再说。会话中轻触中央结束。长按结束并播放测试音。
+3. 看到 agent_configured 为 true 后，在本机面板选“小豆 DSH”或在齿轮设置中切换到云端小豆，回到时钟页说“小豆”或轻触中央，等“我在听”再说。会话中轻触中央结束。待机时长按中央可播放测试音。
 4. 正常说话即可插话。单独说“再见”或“小豆再见”会等模型告别语音播放结束后退回待机，插话则继续对话。“结束对话”按普通问题处理。切换口令有“切换到小豆”“切换到豆包”。切换已配置的服务后重新建立连接。目标未配对会停止并提示。断线后需重新唤醒。
 5. 面板改音色后重新开始会话。也可通过 control 子命令发送 voice=1（Vivi）、voice=8（默认团子 2.0）、voice=7（玲玲姐姐）。设置写在本机，直连模式有独立的声音。解除绑定用 `python tools/speaker.py pair PORT --voice --clear`。
 
@@ -48,3 +48,11 @@ python tools/speaker.py panel DEVICE_IP
 2. 以管理员执行 sh deploy/install-voice.sh。已有 voice.key 会保留。检查 nginx -t 和 systemctl is-active box-voice.socket speaker-voice。只对外发布 WSS，内部 3083 监听回环。网关一次接入一台设备，连接上限 30 分钟。ASR 和 TTS 使用 /api/v3/plan/ 路径，无自动付费端点回退。
 3. 离线执行 cd bridge 后运行 npm ci 和 npm test。真实探测可用 voice-probe.mjs，需提供 CREDENTIALS_DIRECTORY 下的 box 和 speech 两个私有文件及参数 wss://YOUR_DSH_HOST。此探测消耗套餐并在共享会话留下数学问题。
 4. 回退时先将设备切回已配好的直连模式，停用 speaker-voice.service 和 box-voice.socket，恢复原 Nginx 站点并检查语法后 reload。保留已有 DSH 和 MCP。小爱保持停用。
+
+## 本地小豆的对照测试
+
+本地小豆和 DSH 使用相同的 Agent Plan 双向流式识别及团子合成地址。语音输入为 16 kHz 单声道，识别窗口 700 毫秒。板端本地模式通过方舟 Chat Completions 完成工具调用，拿到整段回答后才发起合成。DSH 使用原有桥接进程，可提前发送模型增量。两者的模型上下文、请求时序与工具范围不同。
+
+- 同一轮本地回答使用一个双向合成会话。输入按最多 48 个字符传输，不结束合成。按播放样本数和字级时间戳更新字幕，最初的时间戳尚未到达时先显示开头。起播前按 24 kHz 单声道 PCM 样本数缓冲约两秒。短回答收到合成结束事件后即可播出。等待中可插话，过期语音不播放。
+- 从时钟页单喊“小豆”，再测试连问和点按。单喊会触发一次问候，计入模型与播报计数，不计入用户识别次数。点按只打开识别。旧版 DSH 网关需升级后才识别语音唤醒标记。
+- 记录音量、原始参考峰值、麦克风是否触顶和播放队列断流数。本地版按播放时钟保留近期字幕，并在上传的 100 ms 音频包上记录外放参考是否活跃。根据识别结束时间查对应包和前三包的标记。与参考重叠的一两个字可能被当作回采，需复测短促插话、同词追问和告别。DSH 的网关不做该过滤。切换服务和退出时应丢弃迟到的字幕、音频和告别标记。

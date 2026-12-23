@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { WebSocket } from 'ws'
 import { createHub } from './hub.mjs'
-import { tools, route } from './protocol.mjs'
+import { tools, route, status as statusSchema } from './protocol.mjs'
 
 const status = { name: 'get_status', arguments: {} }
 const snapshot = { volume: 30, brightness: 55, state: 'Idle', provider: 'doubao' }
@@ -105,4 +105,9 @@ test('timeout and cancellation never report success',async t=>{
     if(abort) controller.abort()
     assert.equal((await request).error,abort?'cancelled':'timeout')
   }
+})
+
+test('local provider shares the device status contract', () => {
+  assert.ok(statusSchema.safeParse({...snapshot, provider: 'local'}).success)
+  assert.ok(!statusSchema.safeParse({...snapshot, provider: 'untrusted'}).success)
 })

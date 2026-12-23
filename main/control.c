@@ -1,5 +1,8 @@
 #include "speaker.h"
 #include "ops.h"
+#include "local.h"
+#include "dial.h"
+extern atomic_uint touch_polls, touch_reports, touch_errors, full_flush_ms;
 #include "device_tools.h"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
@@ -25,7 +28,7 @@ static identity_t identity;
 static atomic_bool updating, voice_busy;
 static QueueHandle_t status_q;
 typedef struct {
-    char body[768];
+    char body[896];
 } snapshot_t;
 static atomic_bool pending, audio_ready;
 static int64_t rollback_at;
@@ -55,8 +58,7 @@ static void network_event(void *arg, esp_event_base_t base, int32_t id, void *da
 }
 
 // USB-only provisioning. Never echo input or put credentials in logs.
-static bool provision(const char *line) {
-    cJSON *root = cJSON_ParseWithOpts(line, NULL, true);
+static bool provision(cJSON *root) {
     const char *ssid = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "ssid"));
     const char *pw = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "password"));
     const char *api = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "key"));
@@ -102,7 +104,6 @@ static bool provision(const char *line) {
             nvs_close(h);
         }
     }
-    cJSON_Delete(root);
     return ok;
 }
 
@@ -123,10 +124,20 @@ static void usb_setup(void *arg) {
                 used = 0;
                 continue;
             }
-            if (used && used < sizeof line && !updating && !pending) {
+            if (used && used < sizeof line && !updating) {
                 line[used] = 0;
-                bool ok = provision(line);
+                cJSON *obj = cJSON_ParseWithOpts(line, NULL, true);
+                bool local = cJSON_HasObjectItem(obj, "local_model");
+                bool temporary = local && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(obj, "volatile"));
+                bool ok = (temporary || !pending) && (local ? !voice_busy && local_provision(obj)
+                                                            : provision(obj));
+                cJSON_Delete(obj);
                 memset(line, 0, sizeof line);
+                if (ok && temporary) {
+                    ESP_LOGI("setup", "LOCAL_READY");
+                    used = 0;
+                    continue;
+                }
                 if (ok) {
                     ESP_LOGI("setup", "SETUP_OK");
                     vTaskDelay(pdMS_TO_TICKS(750));
@@ -147,16 +158,25 @@ void publish_status(const session_t *s, int vol, int light, bool sd, const char 
     snprintf(snap.body, sizeof snap.body,
              "{\"board\":\"1.85C-BOX-V2\",\"version\":\"%s\",\"slot\":\"%s\","
              "\"pending\":%s,\"ip\":\"%s\",\"volume\":%d,\"brightness\":%d,"
+             "\"audio_timing\":[%u,%u,%u,%u],\"tts\":[%u,%u,%u],\"wake_counts\":[%u,%u,%u],\"echo_skipped\":%u,\"flush_ms\":%u,\"touch\":[%u,%u,%u,%u],\"settings\":%s,"
+             "\"local_counts\":[%u,%u,%u,%u],\"xiaodou_wake\":%s,"
              "\"provider\":\"%s\",\"state\":\"%s\",\"mic_peak\":%d,\"ref_peak\":%d,"
              "\"channels\":[%d,%d,%d,%d],\"dropped\":%u,\"max_queue\":%u,\"asr_starts\":%u,"
-             "\"agent_voice\":%d,\"agent_configured\":%s,\"working\":%s,\"afe\":%s,\"sd\":%s,\"heap\":%"
+             "\"agent_voice\":%d,\"agent_configured\":%s,\"local_configured\":%s,\"working\":%s,\"afe\":%s,\"sd\":%s,\"heap\":%"
              "u,\"largest_internal\":%u,\"uptime\":%u}",
              esp_app_get_description()->version, esp_ota_get_running_partition()->label,
-             pending ? "true" : "false", ip, vol, light, provider_name(s->provider),
+             pending ? "true" : "false", ip, vol, light,
+             (unsigned)tts_preload_ms, (unsigned)dac_interval_ms, (unsigned)tts_tail_waits, (unsigned)dac_errors,
+             (unsigned)tts_sessions, (unsigned)tts_cues, (unsigned)tts_gaps,
+             (unsigned)wake_vad, (unsigned)wake_candidates, (unsigned)wake_hits,
+             (unsigned)echo_skipped, (unsigned)full_flush_ms, (unsigned)touch_polls, (unsigned)touch_reports, (unsigned)touch_errors, dial_taps(), dial_settings() ? "true" : "false",
+             (unsigned)local_asr, (unsigned)local_models, (unsigned)local_tools, (unsigned)local_spoken,
+             voice_xiaodou_wake() ? "true" : "false", provider_name(s->provider),
              phase_name(s->phase), (int)mic_peak, (int)ref_peak, (int)channel_peak[0],
              (int)channel_peak[1], (int)channel_peak[2], (int)channel_peak[3], (unsigned)dropped_frames,
              (unsigned)backlog_max, (unsigned)interruptions, (int)agent_voice,
-             cloud_configured(AGENT) ? "true" : "false", s->working ? "true" : "false",
+             cloud_configured(AGENT) ? "true" : "false", cloud_configured(LOCAL) ? "true" : "false",
+             s->working ? "true" : "false",
              audio_ready ? "true" : "false", sd ? "true" : "false", (unsigned)esp_get_free_heap_size(),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned)(now_ms() / 1000));
@@ -248,9 +268,9 @@ static esp_err_t command(httpd_req_t *r) {
         ev.kind = TONE;
     else if (!strcmp(buf, "stop"))
         ev.kind = STOP;
-    else if (!strcmp(buf, "doubao") || !strcmp(buf, "agent")) {
+    else if (!strcmp(buf, "doubao") || !strcmp(buf, "agent") || !strcmp(buf, "local")) {
         ev.kind = SELECT;
-        ev.value = !strcmp(buf, "agent") ? AGENT : DOUBAO;
+        ev.value = !strcmp(buf, "agent") ? AGENT : !strcmp(buf, "local") ? LOCAL : DOUBAO;
     } else {
         char *eq = strchr(buf, '=');
         if (!eq || !eq[1] || strlen(eq + 1) > 3 || strspn(eq + 1, "0123456789") != strlen(eq + 1))

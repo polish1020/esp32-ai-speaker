@@ -1,6 +1,9 @@
 // Local change: normalize whitespace for the V2 port.
 #include "LVGL_Driver.h"
 #include "esp_heap_caps.h"
+#include "freertos/semphr.h"
+#include "freertos/idf_additions.h"
+#include <stdatomic.h>
 
 static const char *TAG_LVGL = "LVGL";
 
@@ -17,58 +20,95 @@ void example_increase_lvgl_tick(void *arg)
 }
 
 
-void example_lvgl_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color_map)
+// BOX: Render the entire dirty rectangle in PSRAM before starting the panel transfer.
+// Alternate internal strips so CPU copies overlap DMA without exposing unfinished widgets.
+static lv_color_t *strip[2];
+static SemaphoreHandle_t finished;
+static QueueHandle_t points;
+atomic_uint touch_polls, touch_reports, touch_errors, full_flush_ms;
+static lv_indev_data_t latest;
+
+void example_lvgl_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *pixels)
 {
-    esp_lcd_panel_handle_t panel_handle = (esp_lcd_panel_handle_t) drv->user_data;
-    int offsetx1 = area->x1;
-    int offsetx2 = area->x2;
-    int offsety1 = area->y1;
-    int offsety2 = area->y2;
-    // copy a buffer's content to a specific area of the display
-    esp_err_t ret = esp_lcd_panel_draw_bitmap(panel_handle, offsetx1, offsety1, offsetx2 +1, offsety2 + 1, color_map);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG_LVGL, "Queue LCD DMA transfer failed: %s", esp_err_to_name(ret));
-        // Prevent LVGL from deadlocking if a transfer cannot be queued.
-        lv_disp_flush_ready(drv);
+    int width = lv_area_get_width(area);
+    // A transfer consists of up to 20 short DMA jobs. Keep the feeder runnable
+    // between jobs, without raising the priority of LVGL rendering or networking.
+    UBaseType_t original = uxTaskPriorityGet(NULL);
+    vTaskPrioritySet(NULL, 12);
+    int64_t start = esp_timer_get_time();
+    int bank = 0;
+    bool pending = false;
+    for (int y = area->y1; y <= area->y2; ) {
+        int rows = LV_MIN(LVGL_BUF_LEN / width, area->y2 + 1 - y);
+        int n = width * rows;
+        memcpy(strip[bank], pixels, n * sizeof *pixels);
+        if (pending)
+            xSemaphoreTake(finished, portMAX_DELAY);
+        esp_err_t err = esp_lcd_panel_draw_bitmap(drv->user_data, area->x1, y, area->x2+1,
+                                                  y+rows, strip[bank]);
+        pending = err == ESP_OK;
+        if (!pending) {
+            ESP_LOGE(TAG_LVGL, "LCD transfer failed: %s", esp_err_to_name(err));
+            break;
+        }
+        bank ^= 1;
+        pixels += n;
+        y += rows;
     }
+    if (pending)
+        xSemaphoreTake(finished, portMAX_DELAY);
+    if (width == EXAMPLE_LCD_WIDTH && lv_area_get_height(area) == EXAMPLE_LCD_HEIGHT)
+        full_flush_ms = (esp_timer_get_time() - start) / 1000;
+    vTaskPrioritySet(NULL, original);
+    lv_disp_flush_ready(drv);
 }
 
 bool example_lvgl_flush_ready_callback(esp_lcd_panel_io_handle_t panel_io,
-                                       esp_lcd_panel_io_event_data_t *edata,
-                                       void *user_ctx)
+                                       esp_lcd_panel_io_event_data_t *edata, void *user_ctx)
 {
-    (void)panel_io;
-    (void)edata;
-    // The callback is invoked only after the final DMA chunk completes, so
-    // LVGL may safely reuse the buffer from this point onward.
-    lv_disp_flush_ready((lv_disp_drv_t *)user_ctx);
-    return false;
+    BaseType_t wake = pdFALSE;
+    xSemaphoreGiveFromISR(finished, &wake);
+    return wake == pdTRUE;
 }
 
-/*Read the touchpad*/
-void example_touchpad_read( lv_indev_drv_t * drv, lv_indev_data_t * data )
+// Keep press/release edges even while LVGL is painting. No graphics calls in this task.
+static void sample_touch(void *arg)
 {
-    uint16_t touchpad_x[5] = {0};
-    uint16_t touchpad_y[5] = {0};
-    uint8_t touchpad_cnt = 0;
-
-    /* Read touch controller data */
-    esp_lcd_touch_read_data(drv->user_data);
-
-    /* Get coordinates */
-    bool touchpad_pressed = esp_lcd_touch_get_coordinates(drv->user_data, touchpad_x, touchpad_y, NULL, &touchpad_cnt, 5);
-
-    // printf("CCCCCCCCCCCCC=%d  \r\n",touchpad_cnt);
-    if (touchpad_pressed && touchpad_cnt > 0) {
-        data->point.x = touchpad_x[0];
-        data->point.y = touchpad_y[0];
-        data->state = LV_INDEV_STATE_PR;
-        // printf("X=%u Y=%u num=%d \r\n", data->point.x, data->point.y,touchpad_cnt);
-    } else {
-        data->state = LV_INDEV_STATE_REL;
+    lv_indev_data_t previous = {0};
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(16));
+        ++touch_polls;
+        if (esp_lcd_touch_read_data(tp) != ESP_OK) {
+            ++touch_errors;
+            continue;
+        }
+        uint16_t x, y;
+        uint8_t count = 0;
+        lv_indev_data_t point = previous;
+        if (esp_lcd_touch_get_coordinates(tp, &x, &y, NULL, &count, 1) && count) {
+            ++touch_reports;
+            point.point = (lv_point_t){x, y};
+            point.state = LV_INDEV_STATE_PR;
+        } else {
+            point.state = LV_INDEV_STATE_REL;
+        }
+        bool edge = point.state != previous.state;
+        if (edge || (point.state == LV_INDEV_STATE_PR && uxQueueSpacesAvailable(points) > 2 &&
+            (abs(point.point.x - previous.point.x) > 5 || abs(point.point.y - previous.point.y) > 5))) {
+            if (xQueueSend(points, &point, 0))
+                previous = point;
+        }
     }
-
 }
+
+void example_touchpad_read(lv_indev_drv_t *drv, lv_indev_data_t *data)
+{
+    xQueueReceive(points, &latest, 0);
+    data->point = latest.point;
+    data->state = latest.state;
+    data->continue_reading = uxQueueMessagesWaiting(points) != 0;
+}
+
 /* Rotate display and touch, when rotated screen in LVGL. Called when driver parameters are updated. */
 void example_lvgl_port_update_callback(lv_disp_drv_t *drv)
 {
@@ -105,14 +145,16 @@ void LVGL_Init(void)
     ESP_LOGI(TAG_LVGL, "Initialize LVGL library");
     lv_init();
 
-    // SPI DMA cannot transmit directly from this PSRAM configuration.  Put
-    // the partial render buffers in internal DMA-capable RAM to avoid the
-    // driver's private TX bounce-buffer allocation on every refresh.
-    lv_color_t *buf1 = heap_caps_malloc(LVGL_BUF_LEN * sizeof(lv_color_t), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    assert(buf1);
-    lv_color_t *buf2 = heap_caps_malloc(LVGL_BUF_LEN * sizeof(lv_color_t), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    assert(buf2);
-    lv_disp_draw_buf_init(&disp_buf, buf1, buf2, LVGL_BUF_LEN);                              // initialize LVGL draw buffers
+    const int size = EXAMPLE_LCD_WIDTH * EXAMPLE_LCD_HEIGHT;
+    lv_color_t *canvas = heap_caps_malloc(size * sizeof *canvas, MALLOC_CAP_SPIRAM);
+    for (int i = 0; i < 2; ++i)
+        strip[i] = heap_caps_malloc(LVGL_BUF_LEN * sizeof *canvas, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    finished = xSemaphoreCreateBinary();
+    points = xQueueCreate(12, sizeof(lv_indev_data_t));
+    assert(canvas && strip[0] && strip[1] && finished && points);
+    lv_disp_draw_buf_init(&disp_buf, canvas, NULL, size);
+    ESP_ERROR_CHECK(xTaskCreateWithCaps(sample_touch, "touch", 4096, NULL, 6, NULL,
+                                        MALLOC_CAP_SPIRAM) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 
     ESP_LOGI(TAG_LVGL, "Register display driver to LVGL");
     lv_disp_drv_init(&disp_drv);                                                                        // Create a new screen object and initialize the associated device
@@ -136,7 +178,8 @@ void LVGL_Init(void)
     indev_drv.disp = disp;
     indev_drv.read_cb = example_touchpad_read;
     indev_drv.user_data = tp;
-    lv_indev_drv_register( &indev_drv );
+    lv_indev_t *input = lv_indev_drv_register(&indev_drv);
+    lv_timer_set_period(input->driver->read_timer, 15);
 
     /********************* LVGL *********************/
     ESP_LOGI(TAG_LVGL, "Install LVGL tick timer");

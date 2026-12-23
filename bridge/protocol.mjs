@@ -37,7 +37,7 @@ export const command = z.strictObject({
 }).refine(x => tools[x.name].args.safeParse(x.arguments).success)
 export const status = z.strictObject({
   volume: z.int().min(0).max(100), brightness: z.int().min(5).max(100),
-  state: z.enum(['Idle', 'Listening', 'Speaking']), provider: z.enum(['doubao', 'agent']),
+  state: z.enum(['Idle', 'Listening', 'Speaking']), provider: z.enum(['doubao', 'agent', 'local']),
 })
 export const response = z.discriminatedUnion('ok', [
   z.strictObject({ ...ref, ok: z.literal(true), result: status }),

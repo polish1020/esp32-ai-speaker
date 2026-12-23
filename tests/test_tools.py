@@ -12,7 +12,7 @@ from tools import speaker
 
 class ClientTests(unittest.TestCase):
     def test_command_bounds(self):
-        for value in ("volume=0", "volume=100", "brightness=5", "doubao", "stop", "confirm"):
+        for value in ("volume=0", "volume=100", "brightness=5", "doubao", "local", "agent", "stop", "confirm"):
             self.assertTrue(speaker.valid_command(value))
         for value in ("brightness=4", "volume=-1", "volume=101", "tone\n", "volume=1.0", "erase"):
             self.assertFalse(speaker.valid_command(value))

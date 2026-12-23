@@ -12,7 +12,7 @@ import { SpeechLink } from './voice-stream.mjs'
 
 export const route = '/speaker/voice/v1'
 const ASR = 'conversation.item.input_audio_transcription.'
-const local = /^(切换到(豆包|我的助手|小豆)|音量调高|音量调低|屏幕调亮|屏幕调暗)[。！？?!]?$/
+const local = /^(切换到(豆包|我的助手|小豆|本地小豆|云端小豆)|音量调高|音量调低|屏幕调亮|屏幕调暗)[。！？?!]?$/
 const farewell = /^(?:小豆[，,、\s]*)?再见[。！？?!]?$/
 const clean = text => text.replace(/[#*_~`]/g, '').replace(/\s+/g, ' ').trim()
 
@@ -185,6 +185,7 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
   function attach(ws, lab) {
     active = ws
     const link = tts ? null : new SpeechLink(key)
+    let greeting
     let voice = 8, source, ended = false, ready = false, last = Date.now(), credits = 100
     const setup = setTimeout(() => fail(new Error('SETUP')), 11000)
     const life = setTimeout(() => fail(new Error('LIMIT')), 30 * 60 * 1000)
@@ -197,7 +198,7 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
     function close() {
       if (ended) return
       ended = true
-      clearTimeout(setup); clearTimeout(life); clearInterval(watchdog)
+      clearTimeout(greeting); clearTimeout(setup); clearTimeout(life); clearInterval(watchdog)
       if (active === ws) active = undefined
       source?.close(); chat.close(); link?.close()
     }
@@ -229,7 +230,13 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
           voice = m.voice ?? 8
           if (!Number.isInteger(voice) || !voices[voice] || (!lab && voice>8)) throw new Error('VOICE_ID')
           link?.warm().catch(()=>{})
-          source = asr(key, controls ? controls.heard : chat.heard, () => {
+          const heard = controls ? controls.heard : (...args) => {
+            clearTimeout(greeting)
+            chat.heard(...args)
+          }
+          source = asr(key, heard, () => {
+            if (!lab && m.wake === true && !ended)
+              greeting = setTimeout(() => chat.heard('小豆', true, true), 1200)
             clearTimeout(setup); ready = true; last = Date.now(); send('session.created')
           }, fail)
           return
