@@ -24,6 +24,20 @@ int main(void) {
         !update_manifest(msg, sizeof msg, "0.3.1", "0.3.0", 5242881, hash, "", 2000000000, 1999999999));
     assert(
         !update_manifest(msg, sizeof msg, "0.3.1", "0.3.0", 1024, "bad", "", 2000000000, 1999999999));
+    update_budget_t budget = {0};
+    assert(update_allowed(&budget, hash, 0));
+    update_failed(&budget, hash, 1000);
+    assert(!update_allowed(&budget, hash, 60999));
+    assert(update_allowed(&budget, hash, 61000));
+    update_failed(&budget, hash, 62000);
+    assert(!update_allowed(&budget, hash, 361999));
+    assert(update_allowed(&budget, hash, 362000));
+    update_failed(&budget, hash, 370000);
+    assert(!update_allowed(&budget, hash, 86400000));
+    hash[0] = 'b';
+    assert(update_allowed(&budget, hash, 371000));
+    update_failed(&budget, hash, 372000);
+    assert(budget.starts == 1 && update_allowed(&budget, hash, 432000));
     const char *boot = "0123456789abcdef";
     assert(update_confirmable(true, true, 20, boot, boot));
     assert(!update_confirmable(true, true, 19, boot, boot));

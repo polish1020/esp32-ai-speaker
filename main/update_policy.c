@@ -3,6 +3,19 @@
 #include <string.h>
 #include <inttypes.h>
 
+bool update_allowed(const update_budget_t *budget, const char *digest, int64_t ms) {
+    return strcmp(budget->digest, digest) ||
+           (budget->starts < 3 && ms >= budget->retry_after);
+}
+
+void update_failed(update_budget_t *budget, const char *digest, int64_t ms) {
+    if (strcmp(budget->digest, digest)) {
+        memcpy(budget->digest, digest, sizeof budget->digest);
+        budget->starts = 0;
+    }
+    budget->retry_after = ms + (++budget->starts == 1 ? 60000 : 300000);
+}
+
 static int64_t number(const char *s) {
     if (!s)
         return -1;

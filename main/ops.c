@@ -1,7 +1,7 @@
 // Outbound-only management. No serial logs, transcripts, arbitrary URLs or commands.
 #include "ops.h"
 #include "local.h"
-extern atomic_uint touch_errors;
+#include "dial.h"
 #include "update_policy.h"
 #include "esp_app_desc.h"
 #include "esp_crt_bundle.h"
@@ -20,6 +20,7 @@ extern atomic_uint touch_errors;
 #include <time.h>
 #include <stdio.h>
 
+extern atomic_uint touch_errors;
 #define BATCH 24
 typedef struct {
     uint32_t ms;
@@ -28,7 +29,7 @@ typedef struct {
 typedef struct {
     phase_t phase;
     provider_t provider;
-    bool healthy, pending;
+    bool healthy, pending, settings;
     uint32_t epoch;
 } state_t;
 static QueueHandle_t logs, states;
@@ -58,7 +59,7 @@ void ops_snapshot(const session_t *s, bool pending, bool healthy) {
         ops_log(s->phase == IDLE ? "idle" : s->phase == LISTENING ? "listening" : "speaking");
         previous = s->phase;
     }
-    state_t snap = {s->phase, s->provider, healthy, pending, s->epoch};
+    state_t snap = {s->phase, s->provider, healthy, pending, dial_settings(), s->epoch};
     xQueueOverwrite(states, &snap);
 }
 
@@ -317,7 +318,8 @@ static void process(cJSON *obj, state_t s) {
         cJSON *epoch = cJSON_GetObjectItemCaseSensitive(obj, "epoch");
         if (cJSON_IsNumber(epoch) && epoch->valuedouble == s.epoch && s.epoch &&
             target && !strcmp(target, boot) && stop->valueint > last && stop->valueint <= now + 2 &&
-            stop->valueint + 20LL > now && s.phase != IDLE && post((speaker_event_t){.kind = STOP, .epoch = s.epoch}))
+            stop->valueint + 20LL > now && s.phase != IDLE &&
+            post((speaker_event_t){.kind = STOP, .epoch = s.epoch}))
             last = stop->valueint;
         return;
     }
@@ -333,14 +335,19 @@ static void process(cJSON *obj, state_t s) {
         ops_log("rejected");
         return;
     }
+    static update_budget_t budget;
+    if (!update_allowed(&budget, hash, now_ms()) || s.settings)
+        return;
     if (s.phase != IDLE || !s.healthy || !ops_healthy() || !control_lock_update()) {
         ops_log("busy");
         return;
     }
     ops_log("download");
     const char *error = install(v, size->valueint, hash);
-    if (error)
+    if (error) {
+        update_failed(&budget, hash, now_ms());
         ops_log(error);
+    }
     control_release_update(!error);
 }
 
