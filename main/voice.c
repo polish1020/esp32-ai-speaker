@@ -155,6 +155,12 @@ static void capture(void *arg) {
     int16_t *raw = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
     assert(raw);
     for (;;) {
+        // Flash writes stall both cores. Do not run the dual-mic AFE on a backlog
+        // while the updater owns the idle device.
+        if (control_updating()) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
         if (esp_get_feed_data(true, raw, bytes) != ESP_OK) {
             vTaskDelay(pdMS_TO_TICKS(30));
             continue;
@@ -181,6 +187,10 @@ static void process(void *arg) {
     int fill = 0;
     bool ready = false;
     for (;;) {
+        if (control_updating()) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
         afe_fetch_result_t *result = afe->fetch(engine);
         if (!result || result->ret_value == ESP_FAIL || !result->data)
             continue;

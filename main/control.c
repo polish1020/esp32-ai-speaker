@@ -279,7 +279,7 @@ static esp_err_t lan_write(httpd_req_t *r) {
         strlen(expected) != 64)
         return reject(r, "Check image size, SHA256 and slot");
     esp_ota_handle_t handle;
-    if (esp_ota_begin(part, r->content_len, &handle) != ESP_OK)
+    if (esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &handle) != ESP_OK)
         return reject(r, "Cannot open slot");
     mbedtls_sha256_context sha;
     mbedtls_sha256_init(&sha);
