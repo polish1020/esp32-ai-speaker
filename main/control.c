@@ -2,6 +2,7 @@
 #include "ops.h"
 #include "device_tools.h"
 #include "esp_app_desc.h"
+#include "esp_heap_caps.h"
 #include "esp_ota_ops.h"
 #include "esp_https_server.h"
 #include "esp_log.h"
@@ -149,7 +150,7 @@ void publish_status(const session_t *s, int vol, int light, bool sd, const char 
              "\"provider\":\"%s\",\"state\":\"%s\",\"mic_peak\":%d,\"ref_peak\":%d,"
              "\"channels\":[%d,%d,%d,%d],\"dropped\":%u,\"max_queue\":%u,\"asr_starts\":%u,"
              "\"agent_voice\":%d,\"agent_configured\":%s,\"working\":%s,\"afe\":%s,\"sd\":%s,\"heap\":%"
-             "u,\"uptime\":%u}",
+             "u,\"largest_internal\":%u,\"uptime\":%u}",
              esp_app_get_description()->version, esp_ota_get_running_partition()->label,
              pending ? "true" : "false", ip, vol, light, provider_name(s->provider),
              phase_name(s->phase), (int)mic_peak, (int)ref_peak, (int)channel_peak[0],
@@ -157,6 +158,7 @@ void publish_status(const session_t *s, int vol, int light, bool sd, const char 
              (unsigned)backlog_max, (unsigned)interruptions, (int)agent_voice,
              cloud_configured(AGENT) ? "true" : "false", s->working ? "true" : "false",
              audio_ready ? "true" : "false", sd ? "true" : "false", (unsigned)esp_get_free_heap_size(),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned)(now_ms() / 1000));
     xQueueOverwrite(status_q, &snap);
 }

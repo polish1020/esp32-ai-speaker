@@ -79,6 +79,7 @@ python tools/speaker.py control IP doubao
 ```
 
 - `GET /api/status` 返回版本、应用槽、试运行状态、IP、设备设置、会话状态、音频峰值、AFE 就绪标记、SD 挂载状态、堆内存和运行时间。设备每半秒更新快照。
+  `heap` 包含 PSRAM。`largest_internal` 是片内可按字节分配的最大连续空闲块（字节）。唤醒后若串口提示 `Error create websocket task`，检查是否能容纳 10240 字节的任务栈。升级旧构建目录时，确认本机 `sdkconfig` 中 `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024`，再运行 `idf.py reconfigure build`。仅修改默认配置不会覆盖已有值。
 - `POST /api/control` 接收一条文本指令。除上述命令外还有 `agent`、`voice=0..8`（小豆下次会话生效）和 `confirm`。收到 queued 表示进入队列，随后检查实际状态。
 - `POST /api/ota` 接收应用镜像，附带 X-SHA256。使用配套工具上传。不要把管理接口开放到公网。
 
