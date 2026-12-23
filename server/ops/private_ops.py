@@ -1,0 +1,123 @@
+"""Temporary BOX management transport. Run as speaker-ops, never as root."""
+
+import hashlib
+import hmac
+import importlib.util
+import json
+import os
+import secrets
+import socket
+import ssl
+import struct
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("box_ops", HERE / "ops.py")
+ops = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ops)
+KEYS = ops.CONFIG
+ops.CONFIG = HERE / "release"
+ops.DATA = Path("/var/lib/box-visit")
+PORT = 38443
+
+
+def exact(conn, n):
+    data = bytearray()
+    while len(data) < n:
+        part = conn.recv(n - len(data))
+        if not part:
+            raise EOFError()
+        data.extend(part)
+    return bytes(data)
+
+
+def transfer(conn, token):
+    # Authenticate this TLS session without transmitting the provisioning token.
+    nonce = secrets.token_bytes(32)
+    conn.sendall(nonce)
+    proof = exact(conn, 32)
+    if not hmac.compare_digest(proof, hmac.digest(token, nonce, "sha256")):
+        return
+    kind, length = struct.unpack("!cI", exact(conn, 5))
+    if kind == b"R" and 0 < length <= 2048:
+        row = json.loads(exact(conn, length))
+        answer = ops.record(row)
+        if not answer and not row["pending"]:
+            cmd = ops.CONFIG / "stop.json"
+            if cmd.exists():
+                stop = json.loads(cmd.read_bytes())
+                if (stop["boot"] == row["boot"] and time.time() < stop["expires"]
+                        and row["state"] != "Idle"):
+                    answer = stop
+        data = json.dumps(answer).encode()
+    elif kind == b"I" and length == 64:
+        digest = exact(conn, length).decode("ascii")
+        m = ops.release()
+        if not m or m["expires"] <= time.time() or digest != m["sha"]:
+            return
+        data = (ops.CONFIG / "app.bin").read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            return
+    else:
+        return
+    conn.sendall(struct.pack("!I", len(data)) + data)
+
+
+def serve():
+    if os.geteuid() == 0:
+        raise RuntimeError("Use the restricted service account")
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    tls.load_cert_chain(HERE / "server.crt", HERE / "server.key")
+    token = (KEYS / "device").read_bytes()
+    if len(token) != 64:
+        raise ValueError("Invalid pairing")
+    expires = int((HERE / "until").read_text())
+    with socket.create_server(("0.0.0.0", PORT), backlog=4) as server:
+        server.settimeout(1)
+        while time.time() < expires:
+            try:
+                sock, _ = server.accept()
+            except TimeoutError:
+                continue
+            try:
+                with sock:
+                    sock.settimeout(7)
+                    with tls.wrap_socket(sock, server_side=True) as conn:
+                        transfer(conn, token)
+            except (EOFError, OSError, ValueError, TypeError, RecursionError) as exc:
+                print(type(exc).__name__, flush=True)
+
+
+def profile():
+    import ipaddress
+    ip = str(ipaddress.IPv4Address(sys.argv[2]))
+    expiry = int((HERE / "until").read_text())
+    cert = (HERE / "server.crt").read_text()
+    text = f"box-visit-v1 {ip} {PORT} {expiry}\n{cert}"
+    sig = ops.openssl("dgst", "-sha256", "-sign", KEYS / "sign.pem", data=text.encode())
+    print(json.dumps(dict(visit=ip, until=expiry, cert=cert, sig=sig.hex())))
+
+
+def main():
+    if sys.argv[1:] == ["serve"]:
+        serve()
+    elif sys.argv[1:] == ["stop"]:
+        _, ts, row = ops.latest(1)[-1]
+        if time.time() - ts > 45 or row["pending"] or row["state"] == "Idle":
+            raise ValueError("Need a recent active session")
+        stop = {"stop": int(time.time()), "boot": row["boot"], "expires": int(time.time()) + 20}
+        ops.atomic(ops.CONFIG / "stop.json", json.dumps(stop).encode())
+        print("Queued for this boot")
+    elif len(sys.argv) == 3 and sys.argv[1] == "profile":
+        profile()
+    elif sys.argv[1:2] in (["logs"], ["status"], ["publish"], ["confirm"], ["withdraw"]):
+        ops.main()
+    else:
+        raise SystemExit("Use status, logs, publish, confirm, withdraw or stop")
+
+
+if __name__ == "__main__":
+    main()

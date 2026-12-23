@@ -129,8 +129,12 @@ static void usb_setup(void *arg) {
                 cJSON *obj = cJSON_ParseWithOpts(line, NULL, true);
                 bool local = cJSON_HasObjectItem(obj, "local_model");
                 bool temporary = local && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(obj, "volatile"));
-                bool ok = (temporary || !pending) && (local ? !voice_busy && local_provision(obj)
-                                                            : provision(obj));
+                bool ok;
+                if (cJSON_HasObjectItem(obj, "visit"))
+                    ok = !pending && !voice_busy && ops_save_visit(line);
+                else
+                    ok = (temporary || !pending) && (local ? !voice_busy && local_provision(obj)
+                                                           : provision(obj));
                 cJSON_Delete(obj);
                 memset(line, 0, sizeof line);
                 if (ok && temporary) {

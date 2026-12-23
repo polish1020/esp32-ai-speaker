@@ -8,6 +8,9 @@
 #include "esp_random.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_tls.h"
+#include "lwip/inet.h"
+#include "mbedtls/md.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/sha256.h"
 #include "cJSON.h"
@@ -84,6 +87,108 @@ static bool verify(const char *msg, const char *sig) {
     return ok;
 }
 
+// Only a profile signed by the paired OTA key may select this transport.
+// A USB profile does not replace any of the original three pairings.
+#define VISIT_PORT 38443
+typedef struct {
+    char ip[16], cert[896];
+    uint32_t until;
+} visit_t;
+static visit_t visit;
+
+static bool parse_visit(cJSON *root, visit_t *v) {
+    const char *ip = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "visit"));
+    const char *pem = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "cert"));
+    const char *sig = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "sig"));
+    cJSON *until = cJSON_GetObjectItemCaseSensitive(root, "until");
+    struct in_addr addr;
+    if (!ip || strlen(ip) >= sizeof v->ip || inet_pton(AF_INET, ip, &addr) != 1 ||
+        !pem || strlen(pem) >= sizeof v->cert || !cJSON_IsNumber(until) ||
+        until->valuedouble <= 0 || until->valuedouble != until->valueint || !pub[0])
+        return false;
+    char msg[1024];
+    snprintf(msg, sizeof msg, "box-visit-v1 %s %d %d\n%s", ip, VISIT_PORT, until->valueint, pem);
+    if (!verify(msg, sig))
+        return false;
+    strcpy(v->ip, ip);
+    strcpy(v->cert, pem);
+    v->until = until->valueint;
+    return true;
+}
+
+bool ops_save_visit(const char *json) {
+    // USB accepts only an already signed, short-lived destination.
+    cJSON *root = cJSON_ParseWithOpts(json, NULL, true);
+    visit_t *v = calloc(1, sizeof(*v));
+    time_t now = time(NULL);
+    bool valid = v && parse_visit(root, v) && now >= 1704067200 &&
+                 v->until > now && v->until - now <= 48 * 3600;
+    free(v);
+    cJSON_Delete(root);
+    nvs_handle_t h;
+    if (!valid || nvs_open("ops", NVS_READWRITE, &h) != ESP_OK)
+        return false;
+    bool ok = nvs_set_str(h, "visit", json) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+
+static void load_visit(nvs_handle_t h) {
+    size_t len = 0;
+    if (nvs_get_str(h, "visit", NULL, &len) != ESP_OK || !len || len > 2304)
+        return;
+    char *data = malloc(len);
+    if (data && nvs_get_str(h, "visit", data, &len) == ESP_OK) {
+        cJSON *root = cJSON_ParseWithOpts(data, NULL, true);
+        if (!parse_visit(root, &visit))
+            ESP_LOGW("ops", "Rejected temporary management profile");
+        cJSON_Delete(root);
+    }
+    free(data);
+}
+
+static bool direct(void) {
+    time_t now = time(NULL);
+    return visit.until && now >= 1704067200 && now < visit.until;
+}
+
+static bool transfer(esp_tls_t *tls, void *buffer, int length, bool write) {
+    uint8_t *p = buffer;
+    while (length > 0) {
+        int n = write ? esp_tls_conn_write(tls, p, length) : esp_tls_conn_read(tls, p, length);
+        if (n <= 0)
+            return false;
+        p += n;
+        length -= n;
+    }
+    return true;
+}
+
+static esp_tls_t *open_direct(const char *digest, int *len) {
+    esp_tls_cfg_t cfg = {.cacert_buf = (const unsigned char *)visit.cert,
+                         .cacert_bytes = strlen(visit.cert) + 1, .timeout_ms = 7000};
+    esp_tls_t *tls = esp_tls_init();
+    if (!tls)
+        return NULL;
+    uint8_t nonce[32], header[37];
+    const char *body = digest ? digest : report;
+    uint32_t size = htonl(strlen(body));
+    header[32] = digest ? 'I' : 'R';
+    memcpy(header + 33, &size, sizeof size);
+    if (esp_tls_conn_new_sync(visit.ip, strlen(visit.ip), VISIT_PORT, &cfg, tls) != 1 ||
+        !transfer(tls, nonce, sizeof nonce, false) ||
+        mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
+                        (const unsigned char *)auth + 7, 64, nonce, sizeof nonce, header) ||
+        !transfer(tls, header, sizeof header, true) ||
+        !transfer(tls, (void *)body, strlen(body), true) ||
+        !transfer(tls, &size, sizeof size, false) || !ntohl(size) || ntohl(size) > 5 * 1024 * 1024) {
+        esp_tls_conn_destroy(tls);
+        return NULL;
+    }
+    *len = ntohl(size);
+    return tls;
+}
+
 static esp_http_client_handle_t request(const char *digest, int *length) {
     char url[256];
     snprintf(url, sizeof url, "https://%s/speaker/ops/v1/%s%s", host, digest ? "image/" : "report",
@@ -131,8 +236,10 @@ static const char *install(const char *v, int size, const char *hash) {
     if (!p || p->size < size)
         return "rejected";
     int len = 0;
-    esp_http_client_handle_t c = request(hash, &len);
-    if (!c)
+    bool use_direct = direct();
+    esp_tls_t *tls = use_direct ? open_direct(hash, &len) : NULL;
+    esp_http_client_handle_t c = use_direct ? NULL : request(hash, &len);
+    if (!c && !tls)
         return "download_failed";
     esp_ota_handle_t handle;
     const char *err = "download_failed";
@@ -149,7 +256,8 @@ static const char *install(const char *v, int size, const char *hash) {
     int64_t end = now_ms() + 180000;
     bool ok = unhex(hash, expected, sizeof expected) && !mbedtls_sha256_starts(&sha, 0);
     while (ok && len > 0 && now_ms() < end) {
-        int n = esp_http_client_read(c, (char *)buf, len > sizeof buf ? sizeof buf : len);
+        int want = len > sizeof buf ? sizeof buf : len;
+        int n = tls ? esp_tls_conn_read(tls, buf, want) : esp_http_client_read(c, (char *)buf, want);
         if (n <= 0) {
             ok = false;
             break;
@@ -179,7 +287,10 @@ static const char *install(const char *v, int size, const char *hash) {
     if (remember(hash, v) && esp_ota_set_boot_partition(p) == ESP_OK)
         err = NULL;
 done:
-    esp_http_client_cleanup(c);
+    if (tls)
+        esp_tls_conn_destroy(tls);
+    else
+        esp_http_client_cleanup(c);
     return err;
 }
 
@@ -193,6 +304,16 @@ static void process(cJSON *obj, state_t s) {
     if (control_pending()) {
         if (update_confirmable(s.pending, s.healthy, now_ms() / 1000, boot, field(obj, "confirm")))
             control_confirm();
+        return;
+    }
+    cJSON *stop = cJSON_GetObjectItemCaseSensitive(obj, "stop");
+    if (direct() && cJSON_IsNumber(stop)) {
+        static int last;
+        const char *target = field(obj, "boot");
+        time_t now = time(NULL);
+        if (target && !strcmp(target, boot) && stop->valueint > last && stop->valueint <= now + 2 &&
+            stop->valueint + 20LL > now && s.phase != IDLE && post((speaker_event_t){.kind = STOP}))
+            last = stop->valueint;
         return;
     }
     const char *v = field(obj, "version"), *hash = field(obj, "sha");
@@ -242,11 +363,20 @@ static bool heartbeat(state_t s) {
         return false;
     strcpy(report + pos, "]}");
     int n = 0;
-    esp_http_client_handle_t c = request(NULL, &n);
-    if (!c)
-        return false;
-    bool ok = n < sizeof response && esp_http_client_read_response(c, response, n) == n;
-    esp_http_client_cleanup(c);
+    bool ok;
+    if (direct()) {
+        esp_tls_t *tls = open_direct(NULL, &n);
+        if (!tls)
+            return false;
+        ok = n < sizeof response && transfer(tls, response, n, false);
+        esp_tls_conn_destroy(tls);
+    } else {
+        esp_http_client_handle_t c = request(NULL, &n);
+        if (!c)
+            return false;
+        ok = n < sizeof response && esp_http_client_read_response(c, response, n) == n;
+        esp_http_client_cleanup(c);
+    }
     if (!ok)
         return false;
     response[n] = 0;
@@ -266,11 +396,11 @@ static void task(void *arg) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         if (time(NULL) < 1704067200 || now_ms() < earliest ||
             (now_ms() < next && !uxQueueMessagesWaiting(logs)) || control_updating() ||
-            !xQueuePeek(states, &s, 0) || (s.provider == LOCAL && s.phase != IDLE))
+            !xQueuePeek(states, &s, 0) || (s.provider == LOCAL && s.phase != IDLE && !direct()))
             continue;
         bool ok = heartbeat(s);
         earliest = now_ms() + (s.pending ? 5000 : ok ? 8000 : 15000);
-        next = (s.pending || !ok) ? earliest : now_ms() + 30000;
+        next = (s.pending || !ok || (direct() && s.phase != IDLE)) ? earliest : now_ms() + 30000;
     }
 }
 
@@ -294,6 +424,7 @@ void ops_init(void) {
 
     if (nvs_open("ops", NVS_READONLY, &h) == ESP_OK) {
         size_t n = sizeof attempt;
+        load_visit(h);
         char v[32] = {0};
         size_t vn = sizeof v;
         if (nvs_get_str(h, "sha", attempt, &n) == ESP_OK &&
