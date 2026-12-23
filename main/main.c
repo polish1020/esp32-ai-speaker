@@ -10,6 +10,8 @@
 #include "nvs.h"
 #include <time.h>
 
+LV_FONT_DECLARE(caption_font)
+
 QueueHandle_t events;
 atomic_int agent_voice = 8;
 static session_t session;
@@ -61,7 +63,7 @@ static void draw_face(void) {
     lv_obj_add_flag(face, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(face, tap, LV_EVENT_SHORT_CLICKED, NULL);
     lv_obj_add_event_cb(face, tap, LV_EVENT_LONG_PRESSED, NULL);
-    service = label(-123, 0x77e8cb, &lv_font_montserrat_18);
+    service = label(-123, 0x77e8cb, &caption_font);
     lv_obj_add_flag(service, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_ext_click_area(service, 12);
     lv_obj_add_event_cb(service, tap, LV_EVENT_SHORT_CLICKED, NULL);
@@ -71,7 +73,7 @@ static void draw_face(void) {
     lv_obj_set_size(meter, 176, 6);
     lv_obj_align(meter, LV_ALIGN_CENTER, 0, 5);
     lv_obj_set_style_bg_color(meter, lv_color_hex(0x77e8cb), LV_PART_INDICATOR);
-    detail = label(53, 0xf4f8fa, &lv_font_simsun_16_cjk);
+    detail = label(53, 0xf4f8fa, &caption_font);
     lv_obj_set_size(detail, 264, 66);
     lv_label_set_long_mode(detail, LV_LABEL_LONG_DOT);
     network = label(116, 0x81b8f5, &lv_font_montserrat_14);
@@ -139,9 +141,9 @@ static void handle(speaker_event_t e) {
         session_listen(&session, now_ms());
         if (!voice_start(session.epoch, session.provider)) {
             session_stop(&session);
-            message("Check WiFi, time or API key");
+            message("请检查网络、时间和密钥");
         } else
-            message("Connecting...");
+            message("正在连接…");
         break;
     case VOICE_READY:
         ops_log("audio_ready");
@@ -181,7 +183,7 @@ static void handle(speaker_event_t e) {
             device_tools_cancel();
             session_switch(&session, e.value);
             save("service", e.value);
-            message(e.value == AGENT ? "Agent" : "Doubao");
+            message(e.value == AGENT ? "小豆" : "豆包");
             if (resume)
                 handle((speaker_event_t){.kind = WAKE});
         }
@@ -284,13 +286,13 @@ static void tick(void) {
     }
     lv_label_set_text(clock_label, when);
     lv_label_set_text(date_label, day);
-    lv_label_set_text_fmt(service, "%s  /  %s", provider_name(session.provider),
+    lv_label_set_text_fmt(service, "%s  /  %s", session.provider == AGENT ? "小豆" : "豆包",
                           phase_name(session.phase));
     lv_label_set_text_fmt(network, "%s   %s", address, sd ? "SD" : "");
     if (now_ms() > message_end)
-        lv_label_set_text(detail, session.working ? "Working..."
-                                  : ready         ? "Hi Le Xin / Tap to talk\nHold for speaker test"
-                                                  : "Starting audio");
+        lv_label_set_text(detail, session.working ? "正在处理…"
+                                  : ready         ? "说“嗨，乐鑫”或轻点屏幕\n长按测试扬声器"
+                                                  : "正在启动音频");
     publish_status(&session, volume, brightness, sd, address, ready);
 }
 

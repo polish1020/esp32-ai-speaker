@@ -96,7 +96,7 @@ cc -std=c11 -Wall -Wextra -Werror -I main tests/session_test.c main/session.c -o
 - 服务器目标保持模拟器，直到 #7 开始。先用普通 Harness 会话核对返回的 target。不要通过微信试验音箱工具。
 - mic_peak 是两个麦克风峰值的较大值，单路失效也可能有电平。确认两路时临时分别统计 RMNM 中索引 1 和 3 的峰值，与参考索引 0 对照。
 
-- 当前待机页以英文诊断信息为主，使用 LVGL 内置有限 CJK 字库。显示方框时先检查字体，不能据此判断 ASR 失败。
+- 0.3.8 的字幕与服务标签从应用分区读取 Noto Sans SC 点阵，覆盖 U+4E00 至 U+9FEF、常用中文标点，英文回退至 Montserrat。构建无需联网下载字体或插卡。缺字时先对照码点与 tools/make_caption_font.py 的范围，扩展汉字与 emoji 未覆盖。字体授权见 main/fonts/OFL.txt。
 - 唤醒模型为 wn9_hilexin。先确认本地 AFE 能输出，再测云端。无 Key 时触屏或唤醒出现检查网络、时间与 Key 的提示是预期行为。首版通话建议等连接完成再开口。
 - 上行 PCM 为 16 kHz、单声道、16 bit、每 20 ms 640 字节。下行选择 24 kHz pcm_s16le，板端转 16 kHz 后复制为立体声。先验证速率、音调与声道顺序，再调降噪。首版采样率转换用于语音调试。
 - 当前收到云端转写开始事件就清空播放队列，按响应 ID 过滤旧包。真实插话时延和 AEC 效果待测。若旧回复残留，先检查事件顺序和本地输出缓存。

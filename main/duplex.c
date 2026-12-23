@@ -77,7 +77,7 @@ static void receive_event(uint32_t epoch) {
         emit(epoch, WORKING, NULL);
     } else if (!strcmp(type, "session.created")) {
         joined = true;
-        emit(epoch, CAPTION, "Listening");
+        emit(epoch, CAPTION, "我在听");
     } else if (!strcmp(type, ASR "started")) {
         speaking_over = true;
         direct_farewell = false;
@@ -161,7 +161,7 @@ static void run_session(uint32_t epoch) {
     bool agent = active_provider == AGENT;
     if (live != epoch)
         return;
-    failure_reason = agent ? "Check Agent connection / token" : "Check Doubao connection / key";
+    failure_reason = agent ? "请检查小豆连接和配对" : "Check Doubao connection / key";
     esp_websocket_client_config_t cfg = {
         .uri = agent ? agent_url : "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue",
         .headers = agent ? agent_header : header,

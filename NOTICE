@@ -3,3 +3,7 @@ Waveshare ESP32-S3-Touch-LCD-1.85C, commit eb7b13a699fe3a1b1a23b49efc459e8caca3b
 https://github.com/waveshareteam/ESP32-S3-Touch-LCD-1.85C
 ESP-IDF/ESP32-S3-Touch-LCD-1.85C-Test, Apache-2.0 (see LICENSE).
 Upstream notices are retained. Local changes are marked in the source.
+
+main/fonts/caption.2bpp is a bitmap subset derived from Noto Sans SC,
+Copyright 2014-2021 Adobe (http://www.adobe.com/), under the SIL Open Font
+License, Version 1.1. See main/fonts/OFL.txt and tools/make_caption_font.py.

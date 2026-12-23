@@ -178,6 +178,12 @@ static void capture(void *arg) {
             channel_peak[ch] = peaks[ch];
         mic_peak = peaks[1] > peaks[3] ? peaks[1] : peaks[3];
         ref_peak = peaks[0];
+        // BOX V2 RMNM: speaker leakage at the mics is about 20x the analog
+        // reference at volume 32. Scale only R after sampling the raw meters.
+        for (int i = 0; i < n; i++) {
+            int v = raw[i * 4] * 16;
+            raw[i * 4] = v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : v;
+        }
         afe->feed(engine, raw);
     }
 }
