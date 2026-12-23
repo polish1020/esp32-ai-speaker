@@ -36,6 +36,26 @@ idf.py -p PORT flash monitor
 
 观察启动日志、屏幕、触摸与声音。按 Ctrl+] 退出监视器。首次刷写包括引导程序、分区表、OTA 初始数据、应用和唤醒模型。应用文件不能独立完成首次刷写。
 
+### 配网前检查音频
+
+先关闭串口监视器。未配网时，通过 USB 发送一行 `audio?`（LF 结尾）可读取一次 AFE 最近 3 秒是否有数据和四路瞬时峰值。以下示例每 50 ms 采样一次，持续约 15 秒。先保持安静，再分别靠近两支麦说话，最后安静时长按屏幕播放低音量测试音，观察参考信号是否同步升高并回落。
+
+```sh
+python - PORT <<'PY'
+import serial, sys, time
+with serial.Serial(sys.argv[1], 115200, timeout=0.2) as port:
+    port.reset_input_buffer()
+    for _ in range(300):
+        port.write(b"audio?\n")
+        line = port.readline()
+        if b"RMNM=" in line:
+            print(line.decode(errors="replace").strip())
+        time.sleep(0.05)
+PY
+```
+
+`RMNM` 依次为播放参考、麦 1、空通道、麦 2。查询不录音、不保存设置。配网后使用局域网状态的 `channels`。
+
 ### 3. 配网
 
 ```sh

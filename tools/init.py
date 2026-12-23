@@ -12,8 +12,10 @@ key, cert = root / "device.key", root / "device.crt"
 if key.exists() != cert.exists():
     raise SystemExit("Incomplete identity. Restore your .local backup before proceeding.")
 if not key.exists():
+    # LibreSSL defaults to explicit parameters, exceeding the firmware's PEM buffers.
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec",
-                    "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                    "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                    "-pkeyopt", "ec_param_enc:named_curve", "-nodes",
                     "-days", "3650", "-subj", "/CN=ai-speaker.local",
                     "-keyout", str(key), "-out", str(cert)], check=True)
 token = root / "token"

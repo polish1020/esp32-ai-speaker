@@ -113,6 +113,15 @@ static void usb_setup(void *arg) {
         if (usb_serial_jtag_read_bytes(&ch, 1, pdMS_TO_TICKS(100)) != 1)
             continue;
         if (ch == '\n') {
+            // Before Wi-Fi setup the LAN status page is unavailable. Sample on demand
+            // so a short test tone isn't missed by the 500 ms status refresh.
+            if (!configured && used == 6 && !memcmp(line, "audio?", 6)) {
+                ESP_LOGI("audio", "afe=%d RMNM=%d,%d,%d,%d", (int)ops_healthy(),
+                         (int)channel_peak[0], (int)channel_peak[1], (int)channel_peak[2],
+                         (int)channel_peak[3]);
+                used = 0;
+                continue;
+            }
             if (used && used < sizeof line && !updating && !pending) {
                 line[used] = 0;
                 bool ok = provision(line);
@@ -348,8 +357,6 @@ void control_init(void) {
     usb.rx_buffer_size = 4096;
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
     usb_serial_jtag_vfs_use_driver();
-    ESP_ERROR_CHECK(xTaskCreate(usb_setup, "setup", 9216, NULL, 4, NULL) == pdPASS ? ESP_OK
-                                                                                   : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_create_default_wifi_sta();
@@ -374,6 +381,8 @@ void control_init(void) {
         }
         nvs_close(h);
     }
+    ESP_ERROR_CHECK(xTaskCreate(usb_setup, "setup", 9216, NULL, 4, NULL) == pdPASS ? ESP_OK
+                                                                                   : ESP_ERR_NO_MEM);
     esp_timer_create_args_t timer = {.callback = connect_later, .name = "wifi-retry"};
     ESP_ERROR_CHECK(esp_timer_create(&timer, &retry));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, network_event, NULL));

@@ -33,6 +33,8 @@ def setup(port):
         raise ValueError("Check the SSID, password and API key lengths.")
     cert = (LOCAL / "device.crt").read_text()
     private = (LOCAL / "device.key").read_text()
+    if len(cert.encode()) >= 896 or len(private.encode()) >= 384:
+        raise ValueError("LAN identity exceeds the device PEM limits. Use named-curve P-256.")
     token = (LOCAL / "token").read_text().strip()
     ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(
         LOCAL / "device.crt", LOCAL / "device.key"

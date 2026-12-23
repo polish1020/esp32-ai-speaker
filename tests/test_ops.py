@@ -79,6 +79,8 @@ class TestOps(unittest.TestCase):
             speaker.setup("port")
             payload = p.call_args.args[1]
             self.assertLess(len(payload), 2304)
+            self.assertLess(len(json.loads(payload)["private"].encode()), 384)
+            self.assertLess(len(json.loads(payload)["cert"].encode()), 896)
             for field in ("private", "token", "cert"):
                 self.assertFalse(json.loads(payload)[field].encode() in image)
 
