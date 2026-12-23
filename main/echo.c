@@ -31,7 +31,8 @@ bool echo_fragment(const char *heard) {
     uint16_t words[ECHO_CHARS];
     int n = normalize(heard, words);
     return n <= 2 && strncmp(heard, "停", 3) && strncmp(heard, "等", 3) &&
-           strncmp(heard, "别", 3) && strncmp(heard, "不", 3);
+           strncmp(heard, "别", 3) && strncmp(heard, "不", 3) &&
+           strncmp(heard, "继续", 6) && strncmp(heard, "再见", 6);
 }
 
 void echo_remember(echo_text_t *out, const char *text) {

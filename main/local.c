@@ -126,7 +126,9 @@ bool local_echo(uint32_t stream, const char *text, bool final, bool matching, bo
     bool echo = output_stream == stream && spoken.count &&
                 ((!final && strlen(text) < 16 && !is_farewell(text) &&
                   strncmp(text, "停", 3) && strncmp(text, "等一下", 9)) ||
-                 (reference && !is_farewell(text) && echo_fragment(text)) ||
+                 // A delayed final can land in silence after the DAC has stopped.
+                 // Retain a tentative short echo through that utterance only.
+                 ((reference || matching) && !is_farewell(text) && echo_fragment(text)) ||
                  echo_matches(&spoken, text));
     xSemaphoreGive(echo_lock);
     if (echo && final)

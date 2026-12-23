@@ -7,6 +7,8 @@ int main(void) {
     assert(!echo_matches(&spoken, "再见"));
     assert(echo_fragment("嗯。"));
     assert(!echo_fragment("停！"));
+    assert(!echo_fragment("再见。"));
+    assert(!echo_fragment("继续。"));
     assert(!echo_fragment("等一下。"));
     assert(!echo_fragment("结束对话"));
     echo_remember(&spoken, "答案是八。");
