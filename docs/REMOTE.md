@@ -1,5 +1,26 @@
 # BOX V2 远程 OTA 与云端日志
 
+## 微雪独立 IP 运维窗口
+
+北京时间 2026-12-25 21:00 前，本台 BOX V2 已启用。音箱只需独立 USB 供电和原家庭 Wi-Fi，Mac 可以离家，旧 Mac 诊断中继已停止。家庭宽带公网出口变化会导致安全组的单一来源规则失效。先看设备最新上报时间，不能只看数据库中最后一条状态。
+
+设备主动连接上海 ECS 的专用 TLS 端口。由配对签名公钥验证 USB 下发的短期配置，校验目标证书和 IP，设备以运维凭据响应随机挑战。沿用原固件签名、摘要、版本和回滚策略。有效期最长 48 小时，到期使用原运维地址。只上报状态、事件与计数，不发送录音、字幕或密钥。该通道不能唤醒、录音或转发 DSH 对话。
+
+管理员在外网使用已登录的 Workbench CLI 和现有 BOX_INSTANCE，以下命令从仓库根目录执行。省略 `--private-ip` 会操作原服务，两个发布目录相互独立。
+
+```sh
+python3 -m tools.cloud_ops --private-ip status
+python3 -m tools.cloud_ops --private-ip logs -n 8
+```
+
+- 正常待机约 30 秒上报一次，对话约 8 秒，试运行约 5 秒。事件时间为开机后毫秒，行首时间为 UTC。diag 中 wake、echo_skipped、gaps、dac_errors 和 touch_errors 用于检查唤醒、疑似回采、播放断流、音频写入和触摸错误。计数不能证明听感。
+- 仅在确需中止当前对话时使用 `python3 -m tools.cloud_ops --private-ip stop`。0.4.17 起同时限定开机标识与会话，20 秒失效，试运行时禁用。
+- 完成同板型构建和检查后，用 `python3 -m tools.cloud_ops --private-ip publish X.Y.Z` 发布更高版本。核对本地和服务器摘要。只在待机且音频健康时安装。0.4.18 起，设置页打开时推迟安装，同一镜像连续失败后分别等至少 1 分钟和 5 分钟，本次开机连续三次失败后停止重试。
+- 核对新版本、槽位、attempt、pending、afe 和实际功能，试运行健康满 20 秒后在 180 秒内执行 `python3 -m tools.cloud_ops --private-ip confirm BOOT_ID`。只在私人终端使用当次标识。再次读取状态确认 pending=false。超时会回滚，已尝试摘要不重复安装。用 `python3 -m tools.cloud_ops --private-ip withdraw` 撤销发布，无法取消已开始写入的升级。
+- 服务端仅检查独立的 `box-visit-ip.service` 和 `box-visit-deadline.timer`，管理程序为 `/opt/box-visit/private_ops.py`。截止时由 ECS 独立停服。安全组精确撤销任务在 Mac 上执行，需要登录会话、网络和有效 OAuth。到期后另行核实规则已删除。不要开放全网来源或改动现有站点。
+
+## 常规域名运维
+
 适用于首次 USB 刷入本项目 v0.3.0 或更高版本的单台 ESP32-S3-Touch-LCD-1.85C-BOX V2。当前保持原分区表，两个 5 MiB 应用分区交替使用。升级不需要 SD 卡。仅更新应用，变更分区、引导程序或唤醒模型仍走 USB。原厂固件不能直接走此流程。
 
 ## 到货后先在家里操作
