@@ -5,6 +5,32 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 src = (root / "main/voice.c").read_text()
+mix = src[src.index("static int16_t mix_mics("):src.index("static void capture(")]
+mix_cases = r"""
+int main(void) {
+    int blend = 0;
+    assert(mix_mics(1100, 800, false, &blend) == 950);
+    for (int i = 1; i <= 128; ++i) {
+        assert(mix_mics(1100, 800, true, &blend) == 950 - 950 * i / 128);
+        assert(blend == i);
+    }
+    assert(mix_mics(-1100, -800, true, &blend) == 0);
+    assert(mix_mics(1200, 800, true, &blend) == 200);
+    assert(mix_mics(INT16_MAX, INT16_MIN, true, &blend) == INT16_MAX);
+    assert(mix_mics(INT16_MIN, INT16_MAX, true, &blend) == INT16_MIN);
+    for (int i = 0; i < 128; ++i)
+        mix_mics(1100, 800, false, &blend);
+    assert(blend == 0 && mix_mics(-1100, -800, false, &blend) == -950);
+}
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    exe = Path(tmp) / "mix"
+    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-x", "c", "-", "-o", exe],
+                   input="#include <assert.h>\n#include <stdint.h>\n#include <stdbool.h>\n" + mix + mix_cases,
+                   text=True, check=True)
+    subprocess.run([exe], check=True)
+print("PASS: BOX speaker cancellation, crossfade, saturation and idle mix")
+
 wake = src[src.index("static bool wake_detected("):src.index("static void process(")]
 stubs = r"""
 #include <assert.h>
@@ -74,7 +100,7 @@ static int model, *recognizer = &model;
 static esp_mn_results_t result;
 static int64_t now_ms(void) { static int t; return t += 18; }
 static esp_mn_state_t detect(int *r, int16_t *buf) {
-    assert(r == recognizer && buf[0] == 24 && buf[511] == 32);
+    assert(r == recognizer && buf[0] == 48 && buf[511] == 64);
     assert(buf[1] == INT16_MIN && buf[2] == INT16_MAX);
     return ESP_MN_STATE_DETECTED;
 }

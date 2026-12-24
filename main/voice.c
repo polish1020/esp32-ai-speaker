@@ -268,6 +268,19 @@ static void playback(void *arg) {
     }
 }
 
+// On BOX V2, the speaker reaches mic 1 at about 11/8 of mic 2's level.
+// Crossfade over 8 ms rather than switching abruptly at the reference edge.
+static int16_t mix_mics(int a, int b, bool playing, int *blend) {
+    if (playing && *blend < 128)
+        ++*blend;
+    else if (!playing && *blend)
+        --*blend;
+    int average = (a + b) / 2;
+    int difference = 2 * (a - 11 * b / 8);
+    int v = average + (difference - average) * *blend / 128;
+    return v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : v;
+}
+
 static void capture(void *arg) {
     int n = afe->get_feed_chunksize(engine);
     int channels = afe->get_feed_channel_num(engine);
@@ -275,6 +288,7 @@ static void capture(void *arg) {
     int bytes = n * channels * sizeof(int16_t);
     int16_t *raw = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
     assert(raw);
+    int blend = 0;
     for (;;) {
         // Flash writes stall both cores. Do not run the dual-mic AFE on a backlog
         // while the updater owns the idle device.
@@ -307,12 +321,13 @@ static void capture(void *arg) {
             ++clip_frames;
         if (peaks[0] >= 4096)
             ++ref_overflows;
-        // Keep both raw meters, but run one high-performance echo canceller
-        // on their equal-weight mix. A second canceller starves RX during TLS.
+        // Use a single AEC. Outside DSH speaker output keep the original mix.
+        bool playing = live && active_provider == AGENT &&
+                       (uint32_t)now_ms() - last_output_ms < 120;
         for (int i = 0; i < n; i++) {
             int v = raw[i * 4] * 8;
             raw[i * 4] = v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : v;
-            raw[i * 4 + 1] = (raw[i * 4 + 1] + raw[i * 4 + 3]) / 2;
+            raw[i * 4 + 1] = mix_mics(raw[i * 4 + 1], raw[i * 4 + 3], playing, &blend);
         }
         afe->feed(engine, raw);
         // Under TLS load a full DMA queue can keep both reads and feed nonblocking.
@@ -359,7 +374,7 @@ static bool keyword_audio(const int16_t *pcm, int n) {
         // Boost the quiet far-field signal only in the private wake buffer.
         // Leave AEC, live upstream audio and playback reference untouched.
         for (int i = 0; i < take; ++i) {
-            int v = pcm[i] * 8;
+            int v = pcm[i] * 16;
             samples[used+i] = v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : v;
         }
         used += take;
