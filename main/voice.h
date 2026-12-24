@@ -8,6 +8,7 @@ typedef struct {
 } pcm_frame_t;
 extern QueueHandle_t upstream;
 extern atomic_uint live, keyword_epoch;
+extern atomic_uint brief_reply_stream;
 void duplex_init(void);
 void duplex_notify(void);
 extern atomic_int active_provider;

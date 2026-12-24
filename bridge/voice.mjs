@@ -230,10 +230,11 @@ function playbackMatch(spoken, words) {
 
 export function boxEcho(accept) {
   let incoming = 0, start = Infinity, end = 0, filtered = 0
-  let referenceUntil = 0
+  let referenceUntil = 0, deferred = 0
   let spoken = '', pending = '', response, forwarding = false, held = ''
   return {
     get filtered() { return filtered },
+    get deferred() { return deferred },
     input(pcm, reference) {
       incoming += 20
       if (reference === undefined) return // older BOX firmware
@@ -285,19 +286,29 @@ export function boxEcho(accept) {
         const words = speechWords(text)
         // The BOX can hear its own 我在呢 as 在吗 or a final-only 在呢.
         // Only extend the window for these complete, overlapping fragments.
-        const greeting = spoken === '我在呢' && /^我?在[吗呢]$/.test(words) &&
-          Number.isFinite(startMs) && startMs >= start && startMs < end &&
+        const overlaps = Number.isFinite(startMs) && startMs >= start && startMs < end &&
           startMs < endMs && endMs <= end + 1000
+        const greeting = overlaps && spoken === '我在呢' && /^我?在[吗呢]$/.test(words)
+        // A short reply can come back as a final only, after trailing silence.
+        // Do not extend fuzzy matching or suppress a later independent repeat.
+        const repeated = overlaps && final && words === spoken && words.length <= 3
         const match = late ? held && (words === held || spoken.includes(words))
                            : playbackMatch(spoken, words)
-        if (words && (greeting || match)) {
+        if (words && (greeting || repeated || match)) {
           held = final ? '' : words
           if (final) filtered++
           return
         }
+        // A single unstable prefix can cancel the entire reply. Wait for the
+        // next revision or final only while the BOX reports physical playback.
+        if (first && !final && incoming <= referenceUntil && referenceUntil > 0 &&
+            words.length <= 2 && !/^(停|别|不|等|打住|再见)/u.test(words)) {
+          deferred++
+          return
+        }
       }
       held = ''
-      // The first non-echo partial must interrupt even if its prefix was held.
+      // The first accepted update must still start the turn after a held prefix.
       accept(text, final, !forwarding)
       forwarding = !final
     }
@@ -363,6 +374,7 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
       if (active === ws) active = undefined
       if (parked === ws) parked = undefined
       if (echo?.filtered) console.log('BOX echo candidates filtered:', echo.filtered)
+      if (echo?.deferred) console.log('BOX provisional starts deferred:', echo.deferred)
       // Log fixed categories and counters only, never transcripts or peer close reasons.
       if (!lab && source)
         console.log('BOX stream', reason, JSON.stringify({frames, maxInputGap, maxPending, finals}))

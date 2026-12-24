@@ -19,6 +19,8 @@ pre = r"""
 enum { WORKING, CAPTION, PLAY_END, HEARD };
 static int active_provider = AGENT, volume = 20, heard;
 static unsigned stream = 1;
+static unsigned brief_reply_stream;
+static unsigned voice_stream(void) { return stream; }
 static const char *wire, *failure_reason;
 static bool speaking_over, direct_farewell, failed, joined;
 static char current_id[128], skipped[128], caption[128];
@@ -58,6 +60,26 @@ int main(void) {
     assert(heard == 2);
     event(ASR "completed");
     assert(heard == 3);
+    assert(!brief_reply_stream);
+    active_provider = AGENT;
+    event(ASR "started");
+    wire = "{\"type\":\"" ASR "completed\",\"transcript\":\"小豆\"}";
+    receive_event(1);
+    assert(brief_reply_stream == stream);
+    event(ASR "started");
+    assert(brief_reply_stream != stream);
+    wire = "{\"type\":\"" ASR "completed\",\"transcript\":\"小豆讲个故事\"}";
+    receive_event(1);
+    assert(brief_reply_stream != stream);
+    event(ASR "started");
+    wire = "{\"type\":\"" ASR "completed\",\"transcript\":\"再见。\"}";
+    receive_event(1);
+    assert(brief_reply_stream == stream);
+    event(ASR "started");
+    event(ASR "failed");
+    wire = "{\"type\":\"" ASR "completed\",\"transcript\":\"小豆\"}";
+    receive_event(1);
+    assert(brief_reply_stream != stream);
 }
 """
 code = (pre + src[src.index("#define ASR "):src.index("#define MAX_MESSAGE")] +

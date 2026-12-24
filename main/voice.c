@@ -25,6 +25,7 @@ static esp_afe_sr_data_t *engine;
 static QueueHandle_t output;
 // Zero denotes an unscoped event and an unprimed TTS queue.
 static atomic_uint stream_id = 1;
+atomic_uint brief_reply_stream;
 atomic_uint tts_tail_waits, dac_interval_ms, dac_errors;
 atomic_uint clip_frames, ref_overflows, afe_peak, agent_wait_ms;
 atomic_uint captured_samples, processed_samples, queued_frames, read_errors;
@@ -321,8 +322,9 @@ static void capture(void *arg) {
             ++clip_frames;
         if (peaks[0] >= 4096)
             ++ref_overflows;
-        // Use a single AEC. Outside DSH speaker output keep the original mix.
-        bool playing = live && active_provider == AGENT &&
+        // Keep the average stable for an entire story. Only the greeting
+        // and farewell need the near-speaker mix at the reference edge.
+        bool playing = live && active_provider == AGENT && brief_reply_stream == stream_id &&
                        (uint32_t)now_ms() - last_output_ms < 120;
         for (int i = 0; i < n; i++) {
             int v = raw[i * 4] * 8;

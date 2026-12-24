@@ -336,6 +336,42 @@ test('BOX retains only a matching partial across the ASR end-of-utterance delay'
   assert.deepEqual(accepted, [['我在呢',false,true],['我在呢，今天想聊点什么？',true,false]])
 })
 
+test('BOX rechecks a tentative syllable before cutting off playback or repeating an answer', () => {
+  const accepted = []
+  const echo = boxEcho((...args) => accepted.push(args))
+  const push = transcripts(echo.heard)
+  echo.sent('response.output_text.delta', {response_id:'r', delta:'9。'})
+  echo.sent('response.output_audio.delta', {response_id:'r', delta:Buffer.alloc(48000).toString('base64')})
+  for (let i=0; i<50; i++) echo.input(Buffer.alloc(640), i>=20)
+  const heard = (text, start_time, end_time, definite=false) =>
+    push({utterances:[{text, start_time, end_time, definite}]})
+  heard('就', 580, 880)
+  assert.deepEqual(accepted, [])
+  assert.equal(echo.deferred, 1)
+  heard('9。', 580, 1680, true)
+  assert.deepEqual(accepted, [])
+  assert.equal(echo.filtered, 1)
+  heard('9。', 1810, 2260, true)
+  assert.deepEqual(accepted, [['9。',true,true]])
+})
+
+test('BOX releases short corrections and stop commands during live speaker output', () => {
+  for (const [partial, final, immediate] of [
+    ['十','十八',false], ['停','停一下',true], ['别讲','别讲了',true], ['改成八','改成八。',true]
+  ]) {
+    const events = []
+    const echo = boxEcho((...a) => events.push(a))
+    echo.sent('response.output_text.delta', {response_id:'r', delta:'9。'})
+    echo.sent('response.output_audio.delta', {response_id:'r', delta:Buffer.alloc(48000).toString('base64')})
+    for (let i=0; i<30; i++) echo.input(Buffer.alloc(640), true)
+    echo.heard(partial, false, true, 580, 350)
+    assert.deepEqual(events, immediate ? [[partial,false,true]] : [])
+    assert.equal(echo.deferred, immediate ? 0 : 1)
+    echo.heard(final, true, false, 1610, 350)
+    assert.deepEqual(events.at(-1), [final,true,!immediate])
+  }
+})
+
 test('BOX treats Chinese tens and normalized ASR digits as the same playback', () => {
   for (const [caption, partial, final] of [
     ['17', '十七', '17。'], ['30', '三十', '30。'], ['二十四', '二十', '24。'],

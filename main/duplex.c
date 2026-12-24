@@ -123,6 +123,11 @@ static void receive_event(uint32_t epoch) {
             text = field(obj, "text");
         // Direct Doubao has no gateway to label the final reply.
         direct_farewell = active_provider == DOUBAO && completed && text && is_farewell(text);
+        // The gateway opens a conversation with an exact synthetic wake turn.
+        // ASR started advances the stream, so a barge-in cannot inherit this mix.
+        if (active_provider == AGENT && completed && text &&
+            (!strcmp(text, "小豆") || is_farewell(text)))
+            brief_reply_stream = voice_stream();
         if (completed && text)
             emit(epoch, HEARD, text);
         caption[0] = 0;
