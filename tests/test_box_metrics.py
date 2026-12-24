@@ -6,6 +6,22 @@ from tools.box_metrics import idle_samples, summarize
 
 
 class Timeline(unittest.TestCase):
+    def test_wake_to_ready_across_reports(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+
+        def row(joined, wake=None, boot="a", mode="agent"):
+            return now.isoformat() + " " + json.dumps(dict(
+                version="0.4.29", provider=mode, state="Listening", boot=boot, uptime=60,
+                events=[[wake, "wake"]] if wake else [], diag=dict(joined_ms=joined)))
+
+        rows = list(summarize([
+            row(900, 1000), row(1511), row(1511, 1000), row(2000, 1800),
+            row(2000, 2100), row(2900, boot="b"), row(3500, 3300, mode="local"),
+            row(3900), row(50000, 10000)
+        ], now))
+        self.assertEqual([r.get("wake_to_joined_ms") for r in rows],
+                         [None, 511, None, 200, None, None, None, None, None])
+
     def test_restart_missing_samples_and_held_timing(self):
         def line(boot, sec, polls, cpu):
             d = dict(cpu0=cpu, polls=polls, joined_ms=400, final_ms=1000,

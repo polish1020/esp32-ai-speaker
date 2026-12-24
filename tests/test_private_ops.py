@@ -3,6 +3,8 @@
 import hmac
 import json
 import secrets
+import socket
+import sys
 import struct
 import subprocess
 import tempfile
@@ -252,3 +254,22 @@ class PrivateOpsTest(unittest.TestCase):
                 patch.object(cloud_ops, "run", return_value="ok") as run:
             cloud_ops.main()
         self.assertEqual(run.call_args.args[1], "python3 -I /opt/box-visit/private_ops.py stop")
+
+
+class SegmentTests(unittest.TestCase):
+    def test_only_limit_box_listener_when_configured(self):
+        with tempfile.TemporaryDirectory() as tmp, socket.create_server(("127.0.0.1", 0)) as server:
+            config = Path(tmp) / "visit-mss"
+            visit.limit_segment(server, config)
+            config.write_text("2")
+            with self.assertRaises(ValueError):
+                visit.limit_segment(server, config)
+            if not hasattr(socket, "TCP_MAXSEG") or not sys.platform.startswith("linux"):
+                self.skipTest("Linux socket option")
+            config.write_text("720\n")
+            visit.limit_segment(server, config)
+            with socket.create_connection(server.getsockname(), 2) as peer, server.accept()[0] as conn:
+                for sock in (conn, peer):
+                    self.assertTrue(0 < sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG) <= 720)
+                peer.sendall(b"ok")
+                self.assertEqual(conn.recv(2), b"ok")

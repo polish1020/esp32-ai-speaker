@@ -401,6 +401,10 @@ void control_init(void) {
         if (nvs_get_str(h, "ssid", ssid, &sn) == ESP_OK &&
             nvs_get_str(h, "pw", (char *)cfg.sta.password, &pn) == ESP_OK) {
             memcpy(cfg.sta.ssid, ssid, sn - 1);
+            // A fast scan can attach to the first distant mesh node. Rank
+            // all matching APs on connect, never scan during live audio.
+            cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+            cfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
             cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
             ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
             configured = true;

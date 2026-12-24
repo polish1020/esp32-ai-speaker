@@ -48,6 +48,7 @@ void control_init(void);
 void control_poll(void);
 void publish_status(const session_t *s, int vol, int light, bool sd, const char *ip, bool ready);
 void voice_init(void);
+void voice_standby(bool enable);
 extern atomic_uint wake_vad, wake_candidates, wake_hits;
 bool voice_xiaodou_wake(void);
 bool voice_start(uint32_t epoch, provider_t provider, bool keyword);

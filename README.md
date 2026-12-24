@@ -4,7 +4,7 @@
 
 > **刷机前看外壳标签。** 需要 ESP32-S3、Rev2.0、16 MiB Flash、8 MiB PSRAM。用 [V2 标签示例](https://docs.waveshare.net/assets/images/product_05-7a49b04e37110838c0250267342aebd3.webp)、原厂界面 Rev2.0 或 PCB 丝印核实。仅凭外观或 BOX-EN 后缀无法确定硬件版本。V1、RP2350 和 AUDIO-Board 引脚不同，请勿刷入本工程。
 
-**[复制本地 Codex 接手提示词](#交给本地-codex)** · [远程 OTA 与日志](docs/REMOTE.md) · **[到货调试路线与待办](docs/TODO.md)** · [GitHub Issues](https://github.com/polish1020/esp32-ai-speaker/issues) · [开发计划及验收标准](docs/PLAN.md) · [本地会话交接](docs/HANDOFF.md) · [设备管理与恢复](docs/OPERATIONS.md) · [云端工具与模拟器](docs/DEVICE_TOOLS.md)
+**[回家实测清单](docs/HOME_TEST.md)** · **[复制本地 Codex 接手提示词](#交给本地-codex)** · [远程 OTA 与日志](docs/REMOTE.md) · **[到货调试路线与待办](docs/TODO.md)** · [GitHub Issues](https://github.com/polish1020/esp32-ai-speaker/issues) · [开发计划及验收标准](docs/PLAN.md) · [本地会话交接](docs/HANDOFF.md) · [设备管理与恢复](docs/OPERATIONS.md) · [云端工具与模拟器](docs/DEVICE_TOOLS.md)
 
 ## 服务器与会话桥接
 

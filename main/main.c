@@ -312,6 +312,8 @@ static void tick(void) {
     time_t t = time(NULL);
     struct tm local;
     localtime_r(&t, &local);
+    voice_standby(session.provider == AGENT && session.phase == IDLE && ready &&
+                  t >= 1704067200 && strcmp(address, "Offline") && !control_pending() && !control_updating());
     dial_update(&session, &local, strcmp(address, "Offline") != 0, volume, brightness);
     publish_status(&session, volume, brightness, sd, address, ready);
 }

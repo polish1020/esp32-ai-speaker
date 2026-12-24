@@ -1,5 +1,12 @@
 # 微雪小豆语音调试
 
+## 0.4.30 云端小豆待机预连接
+
+1. 先部署兼容旧固件的 `bridge/voice.mjs`。仅已配对的 BOX 在云端模式、网络和时间就绪、待机且无试运行或刷写时预连。握手后发 `standby.open`，收到 `standby.ready` 后上报一次握手和往返耗时，随后每 8 秒用 `standby.check` 保活。只保留一个待机连接，服务端只记录首次的毫秒数。
+2. 待机期间麦克风只供板端唤醒检测，连接不发送音频、不调用 ASR、DSH 或 TTS。网页实验室仍可正常使用。活跃对话共享一个名额，网页在对话时设备唤醒不能抢占。唤醒或点按才发送 `session.create`，网关回复 `session.created` 后开始上传该轮的缓冲音频。
+3. 上次确认超过 2 秒，唤醒时先做一次往返检查。待机应答超时 1.5 秒，握手等待上限 5 秒。建立会话前若预连接已失效，会重新走普通连接。断线后待机重试退避至最多 60 秒，用户唤醒可提前打断等待。切换模式、开始刷写或临时配置到期会放弃旧预连接。会话建立后遇到异常不会自动重发对话。
+4. 跑 `python3 tests/standby_host.py` 及 `cd bridge && node --test *.test.mjs`，实机看 `journalctl -u speaker-voice -o cat | grep '^BOX standby '`。connect_ms 是已提前完成的握手时间，rtt_ms 含调度时间，不能直接换算为开口加速。按[回家清单](HOME_TEST.md)核对实际响声、识别和插话。
+
 ## 临时语音 IP 配置（0.4.19 起）
 
 0.4.20 支持[待机远程切换](REMOTE.md#微雪独立-ip-运维窗口)。切换到云端前由真机验证已配对的 WSS 握手。HTTP 101 只表示连接鉴权通过，语音会话需要现场唤醒。
@@ -14,18 +21,21 @@
 
 仅在已授权时间窗内、设备待机且实验室无人使用时运行。会占用唯一语音连接、消耗豆包和模型额度，在现有小豆会话留下测试问答。问句由豆包 2.0 合成，在内存中转成 16 kHz，按 20 ms 发送。语音走 ECS 回环的临时 WSS 入口，校验证书指纹和配置证书中的 IP，固定 TLS 1.2。此回放覆盖网关、ASR、DSH 和团子 TTS，不经过家庭公网、真实唤醒、双麦、屏幕或扬声器。未部署的候选代码也不会随测试加载。
 
-在有 Workbench OAuth 的终端，从仓库根目录执行。`mode=0` 做问候、五轮和告别。改成 `mode=1` 测短插话，`mode=long` 测故事首包后第 50 秒插话。每次只跑一种。发现正在使用或即将过期就停止，不重启服务、不续期。测试脚本从标准输入运行，服务端不写文件。
+`standby=1` 先预连接 12.5 秒再模拟唤醒，`standby=0` 测普通连接。脚本主动避开已有连接，包括真机待机预连接。需要重跑时，可在设备空闲时暂时切到本地小豆，结束后恢复云端小豆。
+
+在有 Workbench OAuth 的终端，从仓库根目录执行。`mode=0` 做问候、五轮和告别。改成 `mode=1` 测短插话，`mode=long` 测故事首包后第 50 秒插话。改成 `mode=bye` 在连接就绪后立即提问，第一次告别时插话，答完后再次告别。每次只跑一种。发现正在使用或即将过期就停止，不重启服务、不续期。测试脚本从标准输入运行，服务端不写文件。
 
 ```sh
 mode=0
-case "$mode" in 0|1|long) ;; *) exit 1 ;; esac
+standby=1
+case "$mode" in 0|1|long|bye) ;; *) exit 1 ;; esac
 workbench exec --instance-id "$BOX_INSTANCE" -r cn-shanghai --timeout 165 --command "$(
-  echo "export BOX_INTERRUPT=$mode"
+  echo "export BOX_INTERRUPT=$mode BOX_STANDBY=$standby"
   cat <<'REMOTE'
 set -eu
 cd /opt/speaker-bridge
 test "$(ss -Hnt state established '( sport = :3083 or sport = :38444 )' | wc -l)" = 0
-runuser -u speaker-voice -- env BOX_LIVE_IP=1 BOX_INTERRUPT="$BOX_INTERRUPT" BOX_VISIT_UNTIL="$(cat /opt/box-voice-visit/until)" /opt/dsh-speaker/node/bin/node --input-type=module - <<'JS'
+runuser -u speaker-voice -- env BOX_LIVE_IP=1 BOX_STANDBY="$BOX_STANDBY" BOX_INTERRUPT="$BOX_INTERRUPT" BOX_VISIT_UNTIL="$(cat /opt/box-voice-visit/until)" /opt/dsh-speaker/node/bin/node --input-type=module - <<'JS'
 REMOTE
   cat bridge/voice-ip-check.mjs
   echo JS

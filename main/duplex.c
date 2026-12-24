@@ -23,9 +23,15 @@ static const char open_session[] =
     "\"voice\":\"zh_female_vv_jupiter_bigtts\"}}}}";
 static char header[224], agent_header[128], agent_url[180];
 static const char *failure_reason;
-static atomic_bool joined, failed;
+static atomic_bool joined, failed, standby_requested, standby_ack;
+static atomic_uint socket_epoch;
 static SemaphoreHandle_t wake_worker;
 void duplex_notify(void) { xSemaphoreGive(wake_worker); }
+
+void voice_standby(bool enable) {
+    if (wake_worker && agent_header[0] && atomic_exchange(&standby_requested, enable) != enable)
+        duplex_notify();
+}
 static char *wire;
 static size_t used;
 static char caption[128], current_id[128], skipped[128];
@@ -144,8 +150,10 @@ static void receive_event(uint32_t epoch) {
 }
 
 static void on_ws(void *ctx, esp_event_base_t base, int32_t code, void *payload) {
-    uint32_t epoch = (uintptr_t)ctx;
-    if (live != epoch)
+    // Only one worker owns the socket and frame assembler. Epoch zero is
+    // transport-only, including during a wake that races the handshake.
+    uint32_t epoch = socket_epoch;
+    if (epoch && live != epoch)
         return;
     if (code == WEBSOCKET_EVENT_DISCONNECTED || code == WEBSOCKET_EVENT_ERROR)
         failed = true;
@@ -165,7 +173,12 @@ static void on_ws(void *ctx, esp_event_base_t base, int32_t code, void *payload)
     used += d->data_len;
     if (d->fin && d->payload_offset + d->data_len == d->payload_len) {
         wire[used] = 0;
-        receive_event(epoch);
+        if (epoch)
+            receive_event(epoch);
+        else if (!strcmp(wire, "{\"type\":\"standby.ready\"}"))
+            standby_ack = true;
+        else
+            failed = true;
         used = 0;
     }
 }
@@ -204,10 +217,67 @@ bool agent_visit_probe(void) {
     return connected;
 }
 
-static void run_session(uint32_t epoch) {
-    bool agent = active_provider == AGENT;
+// Return a real voice epoch only after local wake. Before that, a failed
+// connection can safely fall back to cold start without replaying a turn.
+static uint32_t park(esp_websocket_client_handle_t ws, const char *cert, int64_t start) {
+    int64_t sent = 0, acked = 0;
+    int connect_ms = -1, rtt_ms = 0;
+    bool waiting = true, reported = false;
+    char url[64], check[96];
+    while (!failed) {
+        uint32_t epoch = live;
+        if (epoch ? active_provider != AGENT : !standby_requested)
+            break;
+        if (control_updating() || ops_voice_visit(url, sizeof url) != cert)
+            break;
+        int64_t now = now_ms();
+        if (connect_ms < 0) {
+            if (now - start > 5000)
+                break;
+            if (!esp_websocket_client_is_connected(ws)) {
+                vTaskDelay(pdMS_TO_TICKS(20));
+                continue;
+            }
+            connect_ms = (int)(now - start);
+            sent = now;
+            if (!send_text(ws, "{\"type\":\"standby.open\"}"))
+                break;
+        }
+        if (!esp_websocket_client_is_connected(ws))
+            break;
+        if (atomic_exchange(&standby_ack, false)) {
+            rtt_ms = (int)(now - sent);
+            acked = now;
+            waiting = false;
+        }
+        if (waiting) {
+            if (now - sent >= 1500)
+                break;
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+        // Validate an older transport before sending session.create. Never
+        // re-submit after that point, even if the network drops mid-turn.
+        if (epoch && now - acked <= 2000)
+            return epoch;
+        if (epoch || now - acked >= 8000 || !reported) {
+            snprintf(check, sizeof check, "{\"type\":\"standby.check\",\"connect_ms\":%d,\"rtt_ms\":%d}",
+                     connect_ms, rtt_ms);
+            sent = now;
+            waiting = reported = true;
+            if (!send_text(ws, check))
+                break;
+        } else {
+            xSemaphoreTake(wake_worker, pdMS_TO_TICKS(500));
+        }
+    }
+    return 0;
+}
+
+static uint32_t run_session(uint32_t epoch) {
+    bool agent = !epoch || active_provider == AGENT;
     if (live != epoch)
-        return;
+        return 0;
     failure_reason = agent ? "请检查小豆连接和配对" : "请检查豆包连接和密钥";
     char url[64];
     const char *pinned = agent ? ops_voice_visit(url, sizeof url) : NULL;
@@ -220,18 +290,29 @@ static void run_session(uint32_t epoch) {
         .disable_auto_reconnect = true,
         .buffer_size = 4096,
         .task_stack = 10240,
-        .network_timeout_ms = 6000};
+        .network_timeout_ms = epoch ? 6000 : 3500};
     esp_websocket_client_handle_t ws = esp_websocket_client_init(&cfg);
     if (!ws)
-        return;
+        return epoch;
+    socket_epoch = epoch;
+    standby_ack = false;
     joined = false;
     failed = false;
     used = 0;
     caption[0] = current_id[0] = skipped[0] = 0;
     speaking_over = direct_farewell = false;
-    esp_websocket_register_events(ws, WEBSOCKET_EVENT_ANY, on_ws, (void *)(uintptr_t)epoch);
-    if (esp_websocket_client_start(ws) != ESP_OK)
+    int64_t start = now_ms();
+    if (esp_websocket_register_events(ws, WEBSOCKET_EVENT_ANY, on_ws, NULL) != ESP_OK ||
+        esp_websocket_client_start(ws) != ESP_OK)
         goto done;
+    if (!epoch) {
+        epoch = park(ws, pinned, start);
+        if (!epoch || live != epoch || failed) {
+            epoch = 0;
+            goto done;
+        }
+        socket_epoch = epoch;
+    }
     char create[80];
     snprintf(create, sizeof create, "{\"type\":\"session.create\",\"voice\":%d,\"wake\":%s}", (int)agent_voice,
              keyword_epoch == epoch ? "true" : "false");
@@ -280,19 +361,30 @@ static void run_session(uint32_t epoch) {
     }
 done:
     esp_websocket_client_destroy(ws);
+    return epoch;
 }
 
 static void worker(void *arg) {
+    unsigned backoff = 5;
     for (;;) {
         uint32_t epoch = live;
-        if (!epoch) {
+        if (!epoch && !standby_requested) {
+            backoff = 5;
             xSemaphoreTake(wake_worker, portMAX_DELAY);
             continue;
         }
-        if (active_provider == LOCAL)
+        if (epoch && active_provider == LOCAL)
             failure_reason = local_session(epoch, wire, MAX_MESSAGE);
         else
-            run_session(epoch);
+            epoch = run_session(epoch);
+        if (!epoch) {
+            if (!live && standby_requested) {
+                xSemaphoreTake(wake_worker, pdMS_TO_TICKS(backoff * 1000));
+                backoff = backoff < 30 ? backoff * 2 : 60;
+            }
+            continue;
+        }
+        backoff = 5;
         if (live == epoch) {
             emit(epoch, FAILURE, failure_reason);
             while (live == epoch)

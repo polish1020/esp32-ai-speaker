@@ -10,6 +10,7 @@ import sys
 def summarize(lines, now):
     prev = {}
     last_final = None
+    pending_wake = last_joined = None
     for line in lines:
         if not line.strip():
             continue
@@ -21,6 +22,8 @@ def summarize(lines, now):
         same = prev and row["boot"] == prev["boot"] and row["uptime"] >= prev["uptime"]
         if not same:
             last_final = None
+        if not same or row["provider"] != prev["provider"]:
+            pending_wake = last_joined = None
         stats = {"utc": ts, "age_s": int((now - stamp).total_seconds()),
                  "version": row["version"], "mode": row["provider"], "state": row["state"]}
         for k in ("cpu0", "cpu1", "ui_ms", "flush_ms", "backlog", "internal", "sd", "cached"):
@@ -40,6 +43,21 @@ def summarize(lines, now):
                     stats["poll_hz"] = round(delta / elapsed, 1)
                 elif delta:
                     stats["new_" + k] = delta
+        # A wake event is posted by the UI for either a keyword or a tap.
+        # Session.created may arrive in the next report. Never pair a fresh
+        # wake with an older retained timestamp or a different boot/provider.
+        if row["provider"] == "agent":
+            for ms, event in row.get("events", ()):
+                if event == "wake":
+                    pending_wake = ms
+            joined = diag.get("joined_ms", 0)
+            if pending_wake is not None and joined and joined != last_joined and joined >= pending_wake:
+                if joined - pending_wake <= 30000:
+                    stats["wake_to_joined_ms"] = joined - pending_wake
+                pending_wake = None
+                last_joined = joined
+            if row["state"] == "Idle":
+                pending_wake = None
         final, text, pcm = [diag.get(k, 0) for k in ("final_ms", "text_ms", "pcm_ms")]
         if (row["provider"] == "agent" and diag.get("joined_ms", 0) > 0
                 and diag["joined_ms"] <= final <= text <= pcm and last_final != final):

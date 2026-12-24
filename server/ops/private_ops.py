@@ -238,6 +238,17 @@ def transfer(conn, token, accepted=None):
             raise
 
 
+def limit_segment(server, setting):
+    """Optional Linux diagnostic on this listener only, before the peer's SYN."""
+    try:
+        value = setting.read_text().strip()
+    except FileNotFoundError:
+        return
+    if value not in ("536", "720", "1024", "1200"):
+        raise ValueError("Invalid BOX TCP segment size")
+    server.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, int(value))
+
+
 def serve():
     if os.geteuid() == 0:
         raise RuntimeError("Use the restricted service account")
@@ -249,6 +260,7 @@ def serve():
         raise ValueError("Invalid pairing")
     expires = int((HERE / "until").read_text())
     with socket.create_server(("0.0.0.0", PORT), backlog=4) as server:
+        limit_segment(server, HERE / "visit-mss")
         server.settimeout(1)
         while time.time() < expires:
             try:
@@ -256,15 +268,17 @@ def serve():
                 accepted = time.monotonic()
             except TimeoutError:
                 continue
+            phase = "tls"
             try:
                 with sock:
                     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                     sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 32768)
                     sock.settimeout(7)
                     with tls.wrap_socket(sock, server_side=True) as conn:
+                        phase = "transfer"
                         transfer(conn, token, accepted)
             except (EOFError, OSError, ValueError, TypeError, RecursionError) as exc:
-                print(type(exc).__name__, flush=True)
+                print(type(exc).__name__, phase, flush=True)
 
 
 def profile(voice=False):

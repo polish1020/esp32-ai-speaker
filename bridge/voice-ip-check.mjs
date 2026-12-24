@@ -56,11 +56,15 @@ const interruptQuestions=[
 ]
 async function run() {
   const long=process.env.BOX_INTERRUPT==='long'
-  const interrupt=long || process.env.BOX_INTERRUPT==='1'
-  const cutAfter=long ? 50000 : 300
-  const script=interrupt ? interruptQuestions : questions
+  const bye=process.env.BOX_INTERRUPT==='bye'
+  const interrupt=long || bye || process.env.BOX_INTERRUPT==='1'
+  const cutAfter=long ? 50000 : bye ? 100 : 300
+  // No initial silence in this test. A real first question must suppress
+  // the auto-greeting. Interrupt the first goodbye, then finish normally.
+  const script=bye ? [questions[0],questions.at(-1),...interruptQuestions.slice(1)] :
+    interrupt ? interruptQuestions : questions
   if (!(Number(process.env.BOX_VISIT_UNTIL) > Date.now()/1000+160)) throw Error('EXPIRED')
-  const inputs=[Buffer.alloc(0)]
+  const inputs=bye ? [] : [Buffer.alloc(0)]
   for (const [index,[text]] of script.entries()) {
     const q=long && index===0 ? '请完整讲一个四百字的小兔子探险故事，至少讲一分钟。' : text
     const parts=[]
@@ -69,13 +73,26 @@ async function run() {
     if (!input.length) throw Error('EMPTY')
     inputs.push(input)
   }
-  const start=performance.now(), ws=pairedSocket()
+  const standby=process.env.BOX_STANDBY==='1', ws=pairedSocket()
+  let start=performance.now(), parked=false
   let ready=false, current, failed=false, completed=0, worked=0, next=0, oldId, cutAt
   const send=obj=>ws.send(JSON.stringify(obj))
-  ws.on('open',()=>send({type:'session.create',wake:true,voice:8}))
+  const create=()=>send({type:'session.create',wake:true,voice:8})
+  ws.on('open',()=>standby ? send({type:'standby.open'}) : create())
   ws.on('error',()=>{failed=true})
   ws.on('message',bytes=>{
     const m=JSON.parse(bytes), now=performance.now(), t=current
+    if(standby && !parked && m.type==='standby.ready') {
+      parked=true
+      console.log('parkMs',Math.round(now-start))
+      // Cross the legacy setup deadline before simulating a wake.
+      setTimeout(()=>{
+        if (ws.readyState!==WebSocket.OPEN) return
+        start=performance.now()
+        create()
+      },12500).unref()
+      return
+    }
     if(m.type==='session.created') {ready=true; console.log('readyMs',Math.round(now-start)); return}
     if(m.type==='error' || !t) {failed=true;return}
     if(oldId && m.type.endsWith('transcription.started') && !cutAt) {
@@ -83,7 +100,9 @@ async function run() {
       console.log('interruptMs', Math.round(now-t.start))
     }
     if(oldId && m.response_id===oldId) {
-      if(cutAt || m.type.endsWith('audio.done')) failed=true
+      // A short goodbye can drain before recognition starts. The device
+      // keeps the tail cancellable for 1200 ms after the last DAC write.
+      if(cutAt || (m.type.endsWith('audio.done') && (!bye || !m.end_session))) failed=true
       return
     }
     if(m.type.endsWith('transcription.completed')) {completed++; t.final=now}
@@ -105,7 +124,7 @@ async function run() {
   try {
     for(let i=0;i<inputs.length;i++) {
       const t=current={start:performance.now(),bytes:0,gap:0,caption:''}, input=inputs[i]
-      const deadline=performance.now()+32000+(long && i===1 ? cutAfter : 0)
+      const deadline=performance.now()+32000+(standby && i===0 ? 13000 : 0)+(long && i===1 ? cutAfter : 0)
       let sent=0
       while(!failed && ws.readyState<2 && performance.now()<deadline) {
         if(!ready) {await sleep(10);continue}
@@ -115,7 +134,7 @@ async function run() {
         send({type:'input_audio_buffer.append',audio:chunk.toString('base64')})
         if(interrupt && i===1 && t.pcm && performance.now()>t.pcm+cutAfter) {
           if(t.done || !t.id || !t.bytes || worked!==2 || completed!==2) throw Error('NO_STREAM')
-          console.log('storyMs', Math.round(performance.now()-t.pcm),'maxGapMs', Math.round(t.gap))
+          console.log(bye?'farewellMs':'storyMs', Math.round(performance.now()-t.pcm),'maxGapMs', Math.round(t.gap))
           oldId=t.id
           break
         }
@@ -127,11 +146,11 @@ async function run() {
         if(!oldId) throw Error('STORY_TOO_SHORT')
         continue
       }
-      if(interrupt && i===2 && !cutAt) throw Error('NO_INTERRUPT')
-      const correct=i===0 ? !!t.caption : script[i-1][1].test(t.caption)
+      if(interrupt && i===2 && (!cutAt || (bye && cutAt-t.start>1200))) throw Error('NO_INTERRUPT')
+      const correct=!bye && i===0 ? !!t.caption : script[bye?i:i-1][1].test(t.caption)
       console.log(JSON.stringify({round:i,...timing(t),correct,completed,worked,exit:t.exit}))
       if(failed || !t.done || !t.bytes || !t.text || !t.final || completed!==i+1 ||
-          worked!==i+1 || !!t.exit!==(i===script.length) || !correct) throw Error('FAIL')
+          worked!==i+1 || !!t.exit!==(i===inputs.length-1) || !correct) throw Error('FAIL')
     }
     send({type:'session.close'})
   } finally { ws.close() }

@@ -280,7 +280,7 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
   const http = createServer((req, res) => {
     preview(req,res).catch(() => { if (!res.headersSent) res.writeHead(500); res.end() })
   })
-  let active
+  let active, parked
   http.on('upgrade', async (req, socket, head) => {
     socket.on('error', () => socket.destroy())
     const got = Buffer.from(req.headers.authorization ?? '')
@@ -300,9 +300,15 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
     const link = tts ? null : new SpeechLink(key)
     let greeting
     let voice = 8, source, ended = false, ready = false, last = Date.now(), credits = 100
-    const setup = setTimeout(() => fail(new Error('SETUP')), 11000)
-    const life = setTimeout(() => fail(new Error('LIMIT')), 30 * 60 * 1000)
-    const watchdog = setInterval(() => { if (Date.now() - last > 15000) ws.terminate() }, 5000)
+    let setup, life, standby = false, checked = false
+    function arm() {
+      setup = setTimeout(() => fail(new Error('SETUP')), 11000)
+      life = setTimeout(() => fail(new Error('LIMIT')), 30 * 60 * 1000)
+    }
+    arm()
+    const watchdog = setInterval(() => {
+      if (Date.now() - last > (standby ? 25000 : 15000)) ws.terminate()
+    }, 5000)
     function send(type, data) {
       if (ended || ws.readyState !== WebSocket.OPEN) return
       if (ws.bufferedAmount > 128000) return ws.terminate()
@@ -314,6 +320,7 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
       ended = true
       clearTimeout(greeting); clearTimeout(setup); clearTimeout(life); clearInterval(watchdog)
       if (active === ws) active = undefined
+      if (parked === ws) parked = undefined
       if (echo?.filtered) console.log('BOX echo candidates filtered:', echo.filtered)
       source?.close(); chat.close(); link?.close()
     }
@@ -342,7 +349,34 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
         if (binary) throw new Error('FRAME')
         const m = JSON.parse(bytes)
         if (m.type === 'session.close') { close(); return ws.close() }
+        // Only the paired physical BOX may park. Never acquire provider
+        // resources or reserve the live conversation while waiting for wake.
+        if (!lab && !source && !standby && m.type === 'standby.open') {
+          if (parked) parked.terminate()
+          parked = ws
+          active = undefined
+          standby = true
+          clearTimeout(setup); clearTimeout(life)
+          last = Date.now()
+          return send('standby.ready')
+        }
+        if (standby && m.type === 'standby.check') {
+          if (parked !== ws || ![m.connect_ms, m.rtt_ms].every(n => Number.isInteger(n) && n >= 0 && n <= 30000))
+            throw new Error('CHECK')
+          if (!checked) console.log('BOX standby connect_ms=%d rtt_ms=%d', m.connect_ms, m.rtt_ms)
+          checked = true
+          last = Date.now()
+          return send('standby.ready')
+        }
         if (!source && m.type === 'session.create') {
+          if (standby) {
+            if (parked !== ws || active) throw new Error('BUSY')
+            parked = undefined
+            active = ws
+            standby = false
+            last = Date.now()
+            arm()
+          }
           voice = m.voice ?? 8
           if (!Number.isInteger(voice) || !voices[voice] || (!lab && voice>8)) throw new Error('VOICE_ID')
           link?.warm().catch(()=>{})

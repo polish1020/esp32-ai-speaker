@@ -529,3 +529,108 @@ test('BOX long answers apply backpressure and stop synthesis when the client dis
   await turn()
   assert.equal(released,true)
 })
+
+test('paired standby is silent, can be replaced, and cannot evict the live lab', {timeout:5000}, async t=>{
+  const token='c'.repeat(64)
+  let starts=0, feeds=0
+  const app=gateway({
+    token,key:'fake', authorizeLab:async()=>true,
+    asr(key,heard,ready){
+      starts++
+      queueMicrotask(ready)
+      return {feed(){ feeds++ },close(){}}
+    },
+    tts:assert.fail, dsh:assert.fail
+  })
+  app.listen(0,'127.0.0.1')
+  await once(app,'listening')
+  t.after(()=>app.close())
+  async function connect(lab=false) {
+    const ws=new WebSocket('ws://127.0.0.1:'+app.address().port+(lab?'/speaker/lab/live':route),
+      {headers:{Authorization:'Bearer '+token}})
+    t.after(()=>ws.terminate())
+    await once(ws,'open')
+    return ws
+  }
+  async function exchange(ws,type,expected,data={}) {
+    ws.send(JSON.stringify({type,...data}))
+    assert.equal(JSON.parse((await once(ws,'message'))[0]).type,expected)
+  }
+  const old=await connect()
+  await exchange(old,'standby.open','standby.ready')
+  const closed=once(old,'close')
+  const box=await connect()
+  await exchange(box,'standby.open','standby.ready')
+  await closed
+  await exchange(box,'standby.check','standby.ready',{connect_ms:320,rtt_ms:25})
+  assert.equal(starts,0)
+  const lab=await connect(true)
+  await exchange(lab,'session.create','session.created')
+  await exchange(box,'session.create','error')
+  assert.equal(starts,1)
+  const audio=Buffer.alloc(640).toString('base64')
+  lab.send(JSON.stringify({type:'input_audio_buffer.append',audio}))
+  lab.send('{"type":"session.close"}')
+  await once(lab,'close')
+  assert.equal(feeds,1)
+  const badLab=await connect(true)
+  await exchange(badLab,'standby.open','error')
+  const premature=await connect()
+  await exchange(premature,'standby.open','standby.ready')
+  await exchange(premature,'input_audio_buffer.append','error',{audio})
+  assert.equal(starts,1)
+  assert.equal(feeds,1)
+  const next=await connect()
+  await exchange(next,'standby.open','standby.ready')
+  await exchange(next,'session.create','session.created')
+  assert.equal(starts,2)
+  next.send(JSON.stringify({type:'input_audio_buffer.append',audio}))
+  next.send('{"type":"session.close"}')
+  await once(next,'close')
+  assert.equal(feeds,2)
+})
+
+test('BOX can wait an hour without ASR, then promote, and silent abandoned sockets expire', {timeout:8000},async t=>{
+  const token='d'.repeat(64)
+  let starts=0
+  const app=gateway({
+    token,key:'fake',tts:assert.fail,dsh:assert.fail,
+    asr(key,heard,ready) {
+      starts++
+      queueMicrotask(ready)
+      return {feed:assert.fail,close(){}}
+    }
+  })
+  app.listen(0,'127.0.0.1')
+  await once(app,'listening')
+  t.after(()=>app.close())
+  t.mock.timers.enable({apis:['setTimeout','setInterval','Date'],now:1000})
+  async function request(ws,obj,expected='standby.ready'){
+    ws.send(JSON.stringify(obj))
+    assert.equal(JSON.parse((await once(ws,'message'))[0]).type,expected)
+  }
+  async function park(){
+    const ws=new WebSocket('ws://127.0.0.1:'+app.address().port+route,
+      {headers:{Authorization:'Bearer '+token}})
+    t.after(()=>ws.terminate())
+    await once(ws,'open')
+    await request(ws,{type:'standby.open'})
+    return ws
+  }
+  const abandoned=await park()
+  const closed=once(abandoned,'close')
+  for(let i=0;i<7;i++) t.mock.timers.tick(5000)
+  await closed
+  const box=await park()
+  for(let i=0;i<450;i++){
+    t.mock.timers.tick(8000)
+    await request(box,{type:'standby.check',connect_ms:400,rtt_ms:50})
+  }
+  assert.equal(starts,0)
+  await request(box,{type:'session.create'},'session.created')
+  assert.equal(starts,1)
+  // The active watchdog must apply again, regardless of prior idle duration.
+  const ended=once(box,'close')
+  for(let i=0;i<5;i++) t.mock.timers.tick(5000)
+  await ended
+})
