@@ -80,6 +80,19 @@ int main(void) {
     wire = "{\"type\":\"" ASR "completed\",\"transcript\":\"小豆\"}";
     receive_event(1);
     assert(brief_reply_stream != stream);
+    event(ASR "started");
+    event(ASR "completed");
+    wire = "{\"type\":\"response.output_text.delta\",\"delta\":\"9。\"}";
+    receive_event(1);
+    assert(brief_reply_stream == stream);
+    assert(short_number("4") && short_number("56") && short_number("123!"));
+    assert(!short_number("") && !short_number("2026") && !short_number("9个苹果"));
+    event(ASR "started");
+    event(ASR "completed");
+    event("response.output_text.delta");
+    wire = "{\"type\":\"response.output_text.delta\",\"delta\":\"9\"}";
+    receive_event(1);
+    assert(brief_reply_stream != stream);
 }
 """
 code = (pre + src[src.index("#define ASR "):src.index("#define MAX_MESSAGE")] +

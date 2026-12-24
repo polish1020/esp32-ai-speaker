@@ -79,6 +79,15 @@ static const char *field(cJSON *obj, const char *name) {
     return cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(obj, name));
 }
 
+static bool short_number(const char *text) {
+    size_t n = strspn(text, "0123456789");
+    if (!n || n > 3)
+        return false;
+    const char *end = text + n;
+    return !*end || !strcmp(end, "。") || !strcmp(end, ".") ||
+           !strcmp(end, "！") || !strcmp(end, "!");
+}
+
 static void receive_event(uint32_t epoch) {
     cJSON *obj = cJSON_Parse(wire);
     const char *type = field(obj, "type"), *delta = field(obj, "delta"),
@@ -135,8 +144,12 @@ static void receive_event(uint32_t epoch) {
         if (id)
             strlcpy(current_id, id, sizeof current_id);
         if (!strcmp(type, "response.output_text.delta")) {
-            if (!voice_trace.text)
+            if (!voice_trace.text) {
                 voice_trace.text = (uint32_t)now_ms();
+                // Choose before PCM starts. Never switch mid-story on a number.
+                if (active_provider == AGENT && delta && short_number(delta))
+                    brief_reply_stream = voice_stream();
+            }
             append_text(epoch, delta);
         } else if (!strcmp(type, "response.output_audio.delta")) {
             if (delta && *delta && !play_delta(epoch, delta))

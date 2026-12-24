@@ -323,7 +323,7 @@ static void capture(void *arg) {
         if (peaks[0] >= 4096)
             ++ref_overflows;
         // Keep the average stable for an entire story. Only the greeting
-        // and farewell need the near-speaker mix at the reference edge.
+        // and brief answers need the near-speaker mix at the reference edge.
         bool playing = live && active_provider == AGENT && brief_reply_stream == stream_id &&
                        (uint32_t)now_ms() - last_output_ms < 120;
         for (int i = 0; i < n; i++) {
@@ -532,6 +532,7 @@ void voice_init(void) {
     cfg->wakenet_init = false;
     if (name) {
         cfg->vad_init = true;
+        cfg->vad_mode = VAD_MODE_0;
         cfg->vad_min_speech_ms = 64;
         cfg->vad_min_noise_ms = 960;
         cfg->vad_delay_ms = 256;
