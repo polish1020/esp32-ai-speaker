@@ -45,7 +45,7 @@ export function transcripts(heard) {
     for (const u of result?.utterances ?? []) {
       if (!u.text?.trim() || !Number.isFinite(u.end_time) || u.end_time <= through) continue
       if (!u.definite && u.text === partial) continue
-      heard(u.text.trim(), !!u.definite, !partial, u.end_time)
+      heard(u.text.trim(), !!u.definite, !partial, u.end_time, u.start_time)
       partial = u.definite ? '' : u.text
       if (u.definite) through = u.end_time
     }

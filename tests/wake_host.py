@@ -74,7 +74,8 @@ static int model, *recognizer = &model;
 static esp_mn_results_t result;
 static int64_t now_ms(void) { static int t; return t += 18; }
 static esp_mn_state_t detect(int *r, int16_t *buf) {
-    assert(r == recognizer && buf[0] == 3 && buf[511] == 4);
+    assert(r == recognizer && buf[0] == 12 && buf[511] == 16);
+    assert(buf[1] == INT16_MIN && buf[2] == INT16_MAX);
     return ESP_MN_STATE_DETECTED;
 }
 static esp_mn_results_t *results(int *r) { assert(r == recognizer); return &result; }
@@ -87,11 +88,12 @@ static struct {
 """
 mn_cases = r"""
 int main(void) {
-    int16_t raw[512] = {3, [511] = 4};
+    int16_t raw[512] = {3, -9000, 9000, [511] = 4};
     for (int id = 1; id <= 4; ++id) {
         result = (esp_mn_results_t){id != 4, {id == 4 ? 1 : id}, {0.75f}};
         assert(!keyword_audio(raw, 200));
         assert(keyword_audio(raw + 200, 312) == (id <= 2));
+        assert(raw[0] == 3 && raw[1] == -9000 && raw[2] == 9000);
         assert(wake_phrase == (id == 1 ? 1u : 2u) && wake_score == 750);
         assert(!used && wake_candidates == id && wake_audio_ms == 32 * id);
         assert(wake_compute_ms == 18 * id);

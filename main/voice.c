@@ -313,7 +313,12 @@ static bool init_keyword(char *name) {
 static bool keyword_audio(const int16_t *pcm, int n) {
     while (n > 0) {
         int take = n < chunk - used ? n : chunk - used;
-        memcpy(samples + used, pcm, take * sizeof(*pcm));
+        // Boost the quiet far-field signal only in the private wake buffer.
+        // Leave AEC, live upstream audio and playback reference untouched.
+        for (int i = 0; i < take; ++i) {
+            int v = pcm[i] * 4;
+            samples[used+i] = v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : v;
+        }
         used += take;
         pcm += take;
         n -= take;

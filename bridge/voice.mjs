@@ -199,6 +199,7 @@ function speechWords(text) {
   // Streaming ASR can emit 十七 before number normalization produces 17.
   // Preserve leading zeroes and longer digit sequences such as identifiers.
   return text.toLowerCase()
+    .replace(/这儿(?=呢)/g, '这')
     .replace(/(?<![0-9.])([1-9])([0-9])(?![0-9])/g, (_, tens, units) =>
       (tens === '1' ? '' : tens) + '十' + (units === '0' ? '' : units))
     .replace(/[0-9]/g, n => '零一二三四五六七八九'[n])
@@ -251,7 +252,7 @@ export function boxEcho(accept) {
       const bytes = b64.length * 3 / 4 - (b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0)
       end = Math.max(end, incoming) + bytes / 48
     },
-    heard(text, final, first, endMs) {
+    heard(text, final, first, endMs, startMs) {
       if (first) {
         forwarding = false
         held = ''
@@ -260,9 +261,16 @@ export function boxEcho(accept) {
       // window keep exact playback and an unchanged held hypothesis only.
       // A new one-character substitution can reverse a user's instruction.
       const late = endMs > end + 450
-      if (!forwarding && spoken && endMs >= start && (held || !late)) {
+      if (!forwarding && spoken && endMs >= start) {
         const words = speechWords(text)
-        if (words && (late ? words === held || spoken.includes(words) : playbackMatch(spoken, words))) {
+        // The BOX can transcribe its own 我在呢 as 在吗. Require actual
+        // overlap on the ASR clock, never suppress a subsequent question.
+        const greeting = spoken === '我在呢' && /^(我)?在吗$/.test(words) &&
+          Number.isFinite(startMs) && startMs >= start && startMs < end &&
+          startMs < endMs && endMs <= end + 1000
+        const match = late ? held && (words === held || spoken.includes(words))
+                           : playbackMatch(spoken, words)
+        if (words && (greeting || match)) {
           held = final ? '' : words
           if (final) filtered++
           return

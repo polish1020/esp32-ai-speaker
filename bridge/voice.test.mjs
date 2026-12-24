@@ -20,12 +20,12 @@ test('Volcengine packets, errors and partial/final utterances', () => {
   assert.throws(()=>decode(h))
   const heard=[]
   const push=transcripts((...a)=>heard.push(a))
-  const item={text:'讲个故事',end_time:400}
+  const item={text:'讲个故事',start_time:100,end_time:400}
   push({utterances:[item]})
   const final={...item,definite:true}
   push({utterances:[final]})
-  push({utterances:[final,{...final,end_time:2000}]})
-  assert.deepEqual(heard,[['讲个故事',false,true,400],['讲个故事',true,false,400],['讲个故事',true,true,2000]])
+  push({utterances:[final,{...final,start_time:1400,end_time:2000}]})
+  assert.deepEqual(heard,[['讲个故事',false,true,400,100],['讲个故事',true,false,400,100],['讲个故事',true,true,2000,1400]])
 })
 
 test('TTS fragmented payload, terminal status and denial', async () => {
@@ -353,6 +353,37 @@ test('BOX treats Chinese tens and normalized ASR digits as the same playback', (
     assert.equal(echo.filtered, 1)
     heard(final, 2900, true)
     assert.deepEqual(accepted, [[final, true, true]])
+  }
+})
+
+test('BOX suppresses a clipped greeting only if ASR started inside the greeting', () => {
+  for (const [start_time, final, drop] of [
+    [720, '在吗？', true], [720, '我在吗？', true], [720, '在吗，能听见吗？', false],
+    [720, '不在吗？', false], [1600, '在吗？', false], [100, '在吗？', false],
+    [undefined, '在吗？', false], [null, '在吗？', false]
+  ]) {
+    const accepted = []
+    const echo = boxEcho((...args) => accepted.push(args))
+    const push = transcripts(echo.heard)
+    for (let i=0; i<25; i++) echo.input()
+    echo.sent('response.output_text.delta', {response_id:'g', delta:'我在呢～'})
+    echo.sent('response.output_audio.delta', {response_id:'g', delta:Buffer.alloc(48000).toString('base64')})
+    if (start_time === 720) push({utterances:[{text:'在吗', start_time, end_time:1350}]})
+    push({utterances:[{text:final, start_time, end_time:2080, definite:true}]})
+    assert.deepEqual(accepted, drop ? [] : [[final, true, true]])
+    assert.equal(echo.filtered, drop ? 1 : 0)
+  }
+})
+
+test('BOX aligns a greeting with omitted erhua and keeps a changed ending', () => {
+  for (const [text, drop] of [['我在这呢。', true], ['我在这里吗？', false], ['我在这呢，继续', false]]) {
+    const accepted = []
+    const echo = boxEcho((...args) => accepted.push(args))
+    echo.sent('response.output_text.delta', {response_id:'g', delta:'我在这儿呢～'})
+    echo.sent('response.output_audio.delta', {response_id:'g', delta:Buffer.alloc(48000).toString('base64')})
+    echo.heard('我在这', false, true, 940, 200)
+    echo.heard(text, true, false, 1610, 200)
+    assert.deepEqual(accepted, drop ? [] : [[text, true, true]])
   }
 })
 
