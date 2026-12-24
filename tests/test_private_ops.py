@@ -36,7 +36,7 @@ class Peer:
             self.output = b""
         else:
             if self.body[:1] == b"I":
-                assert len(data) <= 4096 and 0 < self.timeout <= 18
+                assert len(data) <= 1376 and 0 < self.timeout <= 18
             else:
                 assert self.timeout is None
             self.output += data
@@ -205,6 +205,29 @@ class PrivateOpsTest(unittest.TestCase):
             self.assertIsNone(fetch(digest))
         path.write_bytes(b"modified")
         self.assertIsNone(fetch(digest))
+
+    def test_resume_image_after_partial_record(self):
+        image = bytes(range(256)) * 200
+        digest = sha256(image).hexdigest()
+        entry = dict(sha=digest, expires=int(time.time()) + 30)
+        (self.root / "release.json").write_text(json.dumps(entry))
+        (self.root / "app.bin").write_bytes(image)
+
+        def resume(offset, key=self.key, name=digest):
+            client = Peer(key, b"I", name.encode() + struct.pack("!I", offset))
+            visit.transfer(client, self.key)
+            return client.output
+
+        for offset in (0, 1, 1376, 8195, len(image)-1):
+            self.assertEqual(image[:offset] + resume(offset), image)
+        for offset in (len(image), 0xffffffff):
+            self.assertIsNone(resume(offset))
+        self.assertIsNone(resume(1, b"wrong"))
+        self.assertIsNone(resume(1, name="0"*64))
+        with patch("time.time", return_value=entry["expires"]):
+            self.assertIsNone(resume(1))
+        (self.root / "app.bin").write_bytes(b"x" + image[1:])
+        self.assertIsNone(resume(1))
 
     def test_existing_admin_is_default(self):
         self.assertEqual(cloud_ops.admin(None), cloud_ops.ADMIN)

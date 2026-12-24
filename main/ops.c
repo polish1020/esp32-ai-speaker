@@ -210,15 +210,18 @@ static bool transfer(esp_tls_t *tls, void *buffer, int length, bool write) {
     return true;
 }
 
-static esp_tls_t *open_direct(const char *digest, int *len) {
+static esp_tls_t *open_direct(const char *digest, uint32_t offset, int *len) {
     esp_tls_cfg_t cfg = {.cacert_buf = (const unsigned char *)visit.cert,
-                         .cacert_bytes = strlen(visit.cert) + 1, .timeout_ms = 7000};
+                         .cacert_bytes = strlen(visit.cert) + 1, .timeout_ms = digest ? 12000 : 7000};
     esp_tls_t *tls = esp_tls_init();
     if (!tls)
         return NULL;
     uint8_t nonce[32], header[37];
     const char *body = digest ? digest : report;
-    uint32_t size = htonl(strlen(body));
+    // A resumed request appends its byte position to the 64-byte digest.
+    // Keep ordinary image and telemetry requests wire-compatible.
+    uint32_t start = htonl(offset);
+    uint32_t size = htonl(strlen(body) + (offset ? sizeof start : 0));
     header[32] = digest ? 'I' : 'R';
     memcpy(header + 33, &size, sizeof size);
     if (esp_tls_conn_new_sync(visit.ip, strlen(visit.ip), VISIT_PORT, &cfg, tls) != 1 ||
@@ -227,6 +230,7 @@ static esp_tls_t *open_direct(const char *digest, int *len) {
                         (const unsigned char *)auth + 7, 64, nonce, sizeof nonce, header) ||
         !transfer(tls, header, sizeof header, true) ||
         !transfer(tls, (void *)body, strlen(body), true) ||
+        (offset && !transfer(tls, &start, sizeof start, true)) ||
         !transfer(tls, &size, sizeof size, false) || !ntohl(size) || ntohl(size) > 5 * 1024 * 1024) {
         esp_tls_conn_destroy(tls);
         return NULL;
@@ -283,7 +287,7 @@ static const char *install(const char *v, int size, const char *hash) {
         return "rejected";
     int len = 0;
     bool use_direct = direct();
-    esp_tls_t *tls = use_direct ? open_direct(hash, &len) : NULL;
+    esp_tls_t *tls = use_direct ? open_direct(hash, 0, &len) : NULL;
     esp_http_client_handle_t c = use_direct ? NULL : request(hash, &len);
     if (!c && !tls)
         return "download_failed";
@@ -301,10 +305,31 @@ static const char *install(const char *v, int size, const char *hash) {
     mbedtls_sha256_init(&sha);
     int64_t end = now_ms() + 180000;
     bool ok = unhex(hash, expected, sizeof expected) && !mbedtls_sha256_starts(&sha, 0);
+    unsigned reconnects = 0;
     while (ok && len > 0 && now_ms() < end) {
         int want = len > sizeof buf ? sizeof buf : len;
         int n = tls ? esp_tls_conn_read(tls, buf, want) : esp_http_client_read(c, (char *)buf, want);
         if (n <= 0) {
+            // Keep both the OTA handle and hash state. Lose neither on a short
+            // disconnect. Only resume this exact signed image, in this boot.
+            if (tls) {
+                esp_tls_conn_destroy(tls);
+                tls = NULL;
+                while (reconnects < 2 && now_ms() + 12000 < end) {
+                    reconnects++;
+                    int remaining = 0;
+                    tls = open_direct(hash, size - len, &remaining);
+                    if (!tls)
+                        continue;
+                    if (remaining == len)
+                        break;
+                    esp_tls_conn_destroy(tls);
+                    tls = NULL;
+                    break;
+                }
+                if (tls)
+                    continue;
+            }
             ok = false;
             break;
         }
@@ -462,7 +487,7 @@ static bool heartbeat(state_t s) {
             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
         if (extra < 0 || extra >= sizeof report - pos)
             return false;
-        esp_tls_t *tls = open_direct(NULL, &n);
+        esp_tls_t *tls = open_direct(NULL, 0, &n);
         if (!tls)
             return false;
         ok = n < sizeof response && transfer(tls, response, n, false);

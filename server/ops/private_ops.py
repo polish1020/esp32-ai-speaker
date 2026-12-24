@@ -85,30 +85,38 @@ def transfer(conn, token):
                         and cmd["select"] != row["provider"] and time.time() < cmd["expires"]):
                     answer = cmd
         data = json.dumps(answer).encode()
-    elif kind == b"I" and length == 64:
-        digest = exact(conn, length).decode("ascii")
+    elif kind == b"I" and length in (64, 68):
+        digest = exact(conn, 64).decode("ascii")
+        # Older clients still send exactly 64 bytes for a full download.
+        start = struct.unpack("!I", exact(conn, 4))[0] if length == 68 else 0
         m = ops.release()
         if not m or m["expires"] <= time.time() or digest != m["sha"]:
             return
         data = (ops.CONFIG / "app.bin").read_bytes()
-        if hashlib.sha256(data).hexdigest() != digest:
+        if start >= len(data) or hashlib.sha256(data).hexdigest() != digest:
             return
+        data = memoryview(data)[start:]
     else:
         return
-    # One TLS record fits the device's 4 KiB flash buffer. A stalled receiver
-    # may need more than one TCP retransmission. Keep the 180 s overall limit
-    # and only increase the write timeout for an authenticated, verified image.
+    # Keep reports on the short timeout. Limit image writes to one MSS
+    # including TLS overhead on the BOX (TCP MSS 1440, old window 5760).
     conn.sendall(struct.pack("!I", len(data)))
     if kind == b"R":
         conn.sendall(data)
         return
     deadline = time.monotonic() + 180
-    for offset in range(0, len(data), 4096):
+    chunk = 1376
+    for offset in range(0, len(data), chunk):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError()
         conn.settimeout(min(18, remaining))
-        conn.sendall(data[offset:offset + 4096])
+        try:
+            conn.sendall(data[offset:offset + chunk])
+        except OSError:
+            # Queued bytes are an upper bound, not proof of flash writes.
+            print(f"OTA interrupted start={start} queued={offset}", flush=True)
+            raise
 
 
 def serve():
@@ -130,6 +138,8 @@ def serve():
                 continue
             try:
                 with sock:
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 32768)
                     sock.settimeout(7)
                     with tls.wrap_socket(sock, server_side=True) as conn:
                         transfer(conn, token)

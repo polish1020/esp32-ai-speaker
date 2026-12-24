@@ -417,6 +417,10 @@ void control_init(void) {
     ntp.start = false;
     ESP_ERROR_CHECK(esp_netif_sntp_init(&ntp));
     ESP_ERROR_CHECK(esp_wifi_start());
+    // This desktop speaker favors low latency over modem sleep. Keep Wi-Fi
+    // working with the driver default if the mode change is unavailable.
+    if (esp_wifi_set_ps(WIFI_PS_NONE) != ESP_OK)
+        ESP_LOGW("network", "Could not disable modem sleep");
     if (identity.token[0])
         serve();
     ops_init();
