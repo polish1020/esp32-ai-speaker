@@ -70,6 +70,7 @@ python tools/speaker.py setup PORT
 
 ```sh
 python tools/speaker.py status IP
+python tools/speaker.py diagnostics IP
 python tools/speaker.py panel IP
 python tools/speaker.py control IP tone
 python tools/speaker.py control IP volume=35
@@ -78,10 +79,20 @@ python tools/speaker.py control IP stop
 python tools/speaker.py control IP doubao
 ```
 
-- `GET /api/status` 返回版本、应用槽、试运行状态、IP、设备设置、会话状态、音频峰值、AFE 就绪标记、SD 挂载状态、堆内存和运行时间。设备每半秒更新快照。
+- `GET /api/status` 返回版本、应用槽、试运行状态、IP、设备设置、会话状态、音频峰值、AFE 就绪标记、SD 挂载状态、堆内存和运行时间。主循环定期更新快照。
   `heap` 包含 PSRAM。`largest_internal` 是片内可按字节分配的最大连续空闲块（字节）。唤醒后若串口提示 `Error create websocket task`，检查是否能容纳 10240 字节的任务栈。升级旧构建目录时，确认本机 `sdkconfig` 中 `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024`，再运行 `idf.py reconfigure build`。仅修改默认配置不会覆盖已有值。
 - `POST /api/control` 接收一条文本指令。除上述命令外还有 `agent`、`local`、`voice=0..8`（云端小豆下次会话生效）和 `confirm`。收到 queued 表示进入队列，随后检查实际状态。
 - `POST /api/ota` 接收应用镜像，附带 X-SHA256。使用配套工具上传。不要把管理接口开放到公网。
+
+### 区分 Wi-Fi、工具和对话故障（0.4.46 起）
+
+时钟页开机显示“正在连接”，拿到 IP 后显示日期或校时状态。丢失连接后先显示“正在重连”。从初始化或这次掉线算起，满 15 秒仍无 IP 才显示“网络未连接”。该提示只针对局域网，不反映 DSH、语音或工具认证状态。
+
+配对后打开面板的“连接与音频诊断”，点击刷新或导出 JSON。也可通过上面的命令读取同一个需要管理凭据的 `GET /api/diagnostics`。故障后尽快采集，断网时要等设备重新连上，重启会清空历史。每约两秒和状态变化时采样，PSRAM 仅保留最新 60 条。用 `python tools/speaker.py control IP diagnostics=0` 暂停并清空，`diagnostics=1` 恢复。仅控制这份本次开机的历史，瞬时状态和已配对的远程运维独立运行。
+
+- 按 `columns` 解析每条 `rows`。顶层 `reset` 为 ESP-IDF 复位原因。时间为开机毫秒，`online` 表示已有 IP，`rssi` 为 dBm，0 表示无读数。先看累计 `disconnects`、最近的 Wi-Fi `reason` 和主动 Mesh 切换次数 `moves`。
+- `tools` 表示工具连接已发送握手，成功执行以 MCP 的 `target=device` 和回执为准。对话阶段看 `phase`，语音最近一次加入、识别完成与首音时间看 `joined_ms`、`final_ms` 和 `pcm_ms`，0 表示尚无对应事件。单个字段不能证明服务在线。
+- 四路峰值取采样间隔内的快照最大值。丢帧、队列峰值、内部堆及 PSRAM 最低可用字节数、主任务最小剩余栈字节数来自本次运行计数。导出不包含录音、正文、IP、Wi-Fi 标识或凭据。
 
 ## 无线更新
 
