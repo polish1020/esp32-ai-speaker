@@ -21,6 +21,19 @@ python3 -m tools.cloud_ops --private-ip logs -n 8
 - 核对新版本、槽位、attempt、pending、afe 和实际功能，试运行健康满 20 秒后在 180 秒内执行 `python3 -m tools.cloud_ops --private-ip confirm BOOT_ID`。只在私人终端使用当次标识。再次读取状态确认 pending=false。超时会回滚，已尝试摘要不重复安装。用 `python3 -m tools.cloud_ops --private-ip withdraw` 撤销发布，无法取消已开始写入的升级。
 - 服务端仅检查独立的 `box-visit-ip.service` 和 `box-visit-deadline.timer`，管理程序为 `/opt/box-visit/private_ops.py`。截止时由 ECS 独立停服。安全组精确撤销任务在 Mac 上执行，需要登录会话、网络和有效 OAuth。到期后另行核实规则已删除。不要开放全网来源或改动现有站点。
 
+### 临时入口到期复核
+
+北京时间 2026-12-25 21:00 截止。到期后不再通过临时端口查设备。通过原有 Workbench OAuth 只读检查上海 ECS，记录 UTC 时间。不得为了验证再次开启服务。
+
+```sh
+date -u
+systemctl show box-visit-ip.service box-voice-visit.service -p Id,LoadState,ActiveState
+systemctl show box-visit-deadline.timer box-voice-cutoff.timer -p Id,LastTriggerUSec,ActiveState
+ss -ltn '( sport = :38443 or sport = :38444 )'
+```
+
+临时单元可能在结束后被回收。此时结合 systemd 日志和无监听证据，不能仅凭找不到单元判定定时器触发。两套定时器只负责停服。Mac 任务另行撤销安全组，要求登录会话在线、联网且 OAuth 有效。只读查询该实例实际挂载的所有安全组，分别核对 TCP 38443 与 38444 原家庭 /32 放行规则是否消失，并检查是否有覆盖端口的其他放行范围。仅报告数量和是否符合预期。权限失效、规则残留、定时器无证据分别标为待核，不输出来源或设备标识，不自动操作其他规则。
+
 ## 常规域名运维
 
 适用于首次 USB 刷入本项目 v0.3.0 或更高版本的单台 ESP32-S3-Touch-LCD-1.85C-BOX V2。当前保持原分区表，两个 5 MiB 应用分区交替使用。升级不需要 SD 卡。仅更新应用，变更分区、引导程序或唤醒模型仍走 USB。原厂固件不能直接走此流程。

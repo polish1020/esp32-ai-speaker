@@ -1,12 +1,14 @@
 # 小豆音箱 · 本地与云端 Codex 交接
 
+**接手从 `fix/usb-audio-diagnostics` 开始。** 先核对 [TODO 最新验收](TODO.md) 的运行版本。设备仍为 73c0941 的 0.4.20，上海语音网关仍为 4722c2d。仓库里 2734e72 的 0.4.21 和 0865020 的网关改动仅通过离线验证。没有发布或重启。保持当前模式。未经新授权不得部署、切换、唤醒或更改网络配置。到期后按[清理复核](REMOTE.md#临时入口到期复核)只读检查，禁止续期。
+
 **2026-12-24 11:12 远程切换**　微雪 0.4.20 已确认，当前 ota_1，备用 0.4.19 ota_0。已分开验证 [WSS 语音 38444](VOICE.md) 和 [IP 运维 38443](REMOTE.md#微雪独立-ip-运维窗口)。北京时间 2026-12-25 21:00 前，运维使用 Workbench 和 `python3 -m tools.cloud_ops --private-ip status`。先核对 UTC 时间、版本、pending 和音频状态。实测最后为云端小豆待机，远程模式只在本次开机的有效窗口内生效。重启后恢复本地。上海 speaker-voice 已修复一类迟到的回采识别，详见[实测记录](TODO.md)。新版仍需现场复测外放和插话。待机可用 `python3 -m tools.cloud_ops --private-ip select agent` 或 `select local`，检查后续上报确认。不能主动唤醒。不要将运维端口改成语音代理。
 
 **本台微雪 V2 已备份、首刷、配网和配对。** 先核对[最新验收记录](TODO.md)和设备状态。保留原有身份、密钥与模型，不要重复擦除。家庭网络至原域名 443 的板端 TLS 仍受阻，临时 IP 入口已通过真机握手。当前可在[本地小豆](OPERATIONS.md#本地小豆和云端小豆)模式验证语音和圆屏。
 
 ## 先恢复现场
 
-**现在只调微雪 BOX V2。** [本地接手提示词](../README.md#交给本地-codex)可以直接复制。先执行 `git status -sb`、`git fetch origin` 和 `git log --oneline -10 origin/main`，核对本地分支和最新 Issue。工作树干净且可快进时再同步。已有服务器保持运行，无需在 Mac 开公网端口。
+**现在只调微雪 BOX V2。** [本地接手提示词](../README.md#交给本地-codex)可以直接复制。先执行 `git status -sb`、`git fetch origin` 和 `git log --oneline -10 origin/fix/usb-audio-diagnostics`，核对本地分支和最新 Issue。工作树干净且可快进时再同步。已有服务器保持运行，无需在 Mac 开公网端口。
 
 - **会话**　浏览器与微雪通过 `speaker-voice → box-voice.socket → model.py → dsh-session-bridge` 进入同一 DSH 进程、原小豆工作区和绑定会话。保留 `standard`、该会话的 `xiaodouThinking=off`、记忆和工具。继续通过 Agent Plan 使用豆包流式 ASR、DSH 增量回答和双向流式 TTS，默认团子 2.0。Seeduplex 直连另需授权，不经过这条链路。
 - **旧服务**　`lx06.service`、`lx06-ai.socket` 均已停止且禁用自启。不要为调试微雪或米家重新启用。保留旧路径中的会话绑定、Python 中继和单元模板，见[服务器迁移](../server/README.md#新服务器部署)。
@@ -23,7 +25,7 @@
 | 单独说“再见”或“小豆再见” | 让模型回答最后一轮，听完告别再退出。进度播报不触发退出。“结束对话”按普通话语处理，手动结束仍立即断开 |
 | 再说“再见”，分别在等待、播报和尾音时插话 | 取消本次退出，接入新问题，旧包不应断开新一轮。实验室另测点击“打断”。最后完整告别一次，检查麦克风和连接释放 |
 
-**定位退出问题**　`bridge/voice.mjs` 在告别最终音频的 `response.output_audio.done` 上设置 `end_session=true`。这时客户端可能还有音频。`bridge/lab/app.js` 等播放完成再等 350 ms 并复核响应 ID。板端 `main/duplex.c` 在 DSH 路径读标记，在直连路径根据最终转写判断。`main/voice.c` 排入 FAREWELL，等尾音窗口并校验会话和流编号，`main/main.c` 处理 FAREWELL_END。不要收到转写就断开。
+**定位退出问题**　`bridge/voice.mjs` 在告别最终音频的 `response.output_audio.done` 上设置 `end_session=true`。这时客户端可能还有音频。`bridge/lab/app.js` 等播放完成再等 350 ms 并复核响应 ID。板端 `main/duplex.c` 在 DSH 路径读标记，在直连路径根据最终转写判断。`main/voice.c` 排入 FAREWELL，等尾音窗口并校验会话和流编号，`main/main.c` 处理 FAREWELL_END。不要收到转写就断开。0.4.20 的尾音保护为 350 ms。0.4.21 候选只将板端 DSH 改为 1200 ms，浏览器、本地小豆和豆包直连保持原值。详见[离线复现](VOICE.md#告别与回采离线复现)。
 
 **已验证的边界**　此前用合成语音在正式网关打断告别，追问灯的状态，DSH 实际调用了 `mcp__mijia__get_device_properties`，该轮没有退出。再次完整告别收到带退出标记的音频。此结果只覆盖服务端链路。真实麦克风、尾音、双麦 AEC、连续对话、实体设备写入和 OTA 仍按 [TODO](TODO.md) 逐项验收。
 

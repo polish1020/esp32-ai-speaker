@@ -20,6 +20,42 @@ curl --http1.1 -i -H "Connection: Upgrade" -H "Upgrade: websocket" https://YOUR_
 
 预期 401。遇到 503 先对照 DNS、代理、TLS 和反代日志。不要加 -k。这个入口与 [MCP 设备工具](DEVICE_TOOLS.md) 的 /speaker/v1 分开，测试语音无需停用工具模拟器。
 
+### 原域名 443 分层检查
+
+先核实既有域名备案及接入状态。此前 Mac 曾走 utun7，另一次转发测试由 Mac 重新建立 TLS 1.3，均不能当作与微雪直连完全相同的对照。用 Mac 的 route -n get 加目标 IPv4 核对实际路由接口，检查有无系统隧道。仅关闭浏览器代理不能排除隧道。保持原 DNS、健康检查、证书校验和端口。在现场同一家庭 Wi-Fi 使用正式域名和下列无凭据请求，与板端同一时段的脱敏连接阶段、TLS 错误码和 HTTP 状态对照。curl 需要支持对应 TLS 版本，失败先检查 `curl -V`。不传 Cookie、设备令牌或录音。
+
+```sh
+host=YOUR_DSH_HOST
+for v in 1.2 1.3; do
+  curl -sS --http1.1 --max-time 8 --tlsv"$v" --tls-max "$v" -o /dev/null \
+    -w "voice TLS $v status=%{http_code} handshake=%{time_appconnect}\n" \
+    -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
+    -H "Sec-WebSocket-Key: $(openssl rand -base64 16)" "https://$host/speaker/voice/v1"
+  curl -sS --http1.1 --max-time 8 --tlsv"$v" --tls-max "$v" -o /dev/null \
+    -w "ops TLS $v status=%{http_code} handshake=%{time_appconnect}\n" \
+    -H 'Content-Type: application/json' -d '{}' "https://$host/speaker/ops/v1/report"
+done
+```
+
+- 两条路径均期望 401。网页 200 无法证明 WSS 可用。经代理时 TLS 建连时间可能只反映首段。不要把代理返回的 503 直接归为备案拦截。
+- 比较板端 SNTP、DNS、IPv4/IPv6、Mac 的 VPN 或代理状态和出口是否一致，不公开实际地址。核对同一时段源站是否收到握手。只有 HTTP 访问日志为空时，还不能判定请求没到。若能见到 ClientHello，继续核对 SNI、TLS 告警和重置方向。若源站未见握手，先查域名接入、线路和上游策略。默认虚拟主机拒绝不匹配的 TLS 握手，纯 IP 致命告警不能用作正式域名失败的证据。不要关闭 SNI 或校验。
+- 优先恢复合规的原域名 HTTPS/WSS。备案和接入确认后，先要求真机两条无密钥路径稳定返回 401，再经授权验证配对 WSS 101、正常遥测、长连接和断线重连。需要新增固件探针或服务端诊断先申请授权。限时入口不能长期使用。保留 Vercel 已有健康检查，主站可达不代表具体项目可用。
+
+## 告别与回采离线复现
+
+从仓库根目录运行。只使用模拟识别事件和全零数据计算包时长，无需麦克风、联网合成或 DSH。Node 依赖应已安装。
+
+```sh
+mkdir -p build
+cc -std=c11 -Wall -Wextra -Werror -Imain tests/session_test.c main/session.c -o build/session_test
+./build/session_test
+node --test --test-name-pattern='BOX|farewell' bridge/voice.test.mjs
+```
+
+1. 以告别首包为零点。交接回放在 121 ms 开始插话，802 ms 后才见识别开始，即 923 ms。没有对应 DAC 时间，因此把最后写入时刻作为变量。若在 500 ms 写完，旧版最早在 850 ms 排队退出，早于 923 ms。若在 800 ms 写完则旧窗口已够用。此例为时序模型，不代表那次真机一定退出。
+2. 0.4.21 候选在处理 DSH 告别队尾时等待最多约 1200 ms。新 ASR 开始会切换流，旧会话或流失效时取消等待。主循环仍核验退出事件。普通播报、45 秒空闲、本地小豆、Seeduplex 与网页逻辑未变。无人插话时 DSH 告别多等约 850 ms，期间仍会上传音频，超出窗口的识别通知仍可能来不及。
+3. 网关候选保持 450 ms 原始窗口。窗口外仅延续已命中且文字未变，或确实包含在播报文本中的同句结果。窗口内不把“不、别、没、勿”的替换当作同音误差。回归覆盖 557/558 ms 延迟、否定词修订、同前缀新请求、重复定稿和下一轮再次告别。与外放完全同词的输入仍可能被过滤，收紧规则也可能放过转写错误的回声。需有人在场时成对复测，先测无人插话的误触发，再测主动插话的漏接。
+
 ## 首次配对
 
 完成 [V2 备份和首刷](OPERATIONS.md) 后，关闭串口监视器。把 PORT 和 DEVICE_IP 换成真机值。每次 USB 配置后等设备重启，再执行下一条。
