@@ -32,6 +32,7 @@ atomic_uint captured_samples, processed_samples, queued_frames, read_errors;
 static atomic_uint last_output_ms;
 atomic_bool keyword_guard = true;
 atomic_uint guarded_samples, keyword_breaks;
+atomic_uint guard_late_ms, guard_quiet_ms;
 static atomic_uint playing_stream;
 static atomic_uint agent_ready;
 typedef enum { PCM24, CHIME, END, FAREWELL } audio_kind_t;
@@ -549,11 +550,17 @@ static void process(void *arg) {
             bool late = now - next_frame > 128;
             next_frame += result->data_size / 32;
             if (late) {
+                if (playing)
+                    guard_late_ms += result->data_size / 32;
                 // Omit this frame, retaining the syllables on either side.
                 // Only a real speech boundary should clear the decoder.
                 next_frame = now;
-            } else if (playing && wake_detected(result, epoch))
-                post((speaker_event_t){.kind = REWAKE, .epoch = epoch, .stream = stream});
+            } else if (playing) {
+                if (result->vad_state != VAD_SPEECH)
+                    guard_quiet_ms += result->data_size / 32;
+                if (wake_detected(result, epoch))
+                    post((speaker_event_t){.kind = REWAKE, .epoch = epoch, .stream = stream});
+            }
         }
         bool speech = result->vad_state == VAD_SPEECH;
         if (speech && (!active_speech || frame.epoch != epoch))

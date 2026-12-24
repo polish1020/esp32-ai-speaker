@@ -236,6 +236,7 @@ static unsigned live=4, stream_id=9, playing_stream=9, last_output_ms, active_pr
 static int saved_samples, hold_samples;
 #define idle_keyword(f, peak) false
 static unsigned afe_peak, processed_samples, wake_hits, guarded_samples, dropped_frames;
+static unsigned guard_late_ms, guard_quiet_ms;
 static unsigned queued_frames, backlog_max, ref_peak, hits;
 static int t, model, *recognizer=&model;
 static bool keyword_guard=true, in_speech;
@@ -243,7 +244,7 @@ static struct { int speech; } voice_trace;
 #define control_updating() false
 #define vTaskDelay(x) ((void)0)
 #define ops_afe_tick() ((void)0)
-#define now_ms() (1000+t*20)
+#define now_ms() (1000+t*20+(t>=12 ? 160 : 0))
 #define uxQueueMessagesWaiting(q) 1
 #define xQueueReceive(q, f, w) abort()
 #define xQueueSend(q, f, w) enqueue(f)
@@ -251,11 +252,13 @@ static afe_fetch_result_t *fetch_frame(void) {
     static int16_t pcm[SAMPLES];
     static afe_fetch_result_t f={.data_size=SAMPLES*2, .vad_state=VAD_SPEECH, .data=pcm};
     t++;
+    f.vad_state = t==11 ? 0 : VAD_SPEECH;
     if (t==31) { playing_stream=0; last_output_ms=now_ms(); }
     if (t==44) { playing_stream=9; keyword_guard=false; }
     if (t==45) { keyword_guard=true; active_provider=LOCAL; }
     if (t==61) {
         assert(hits==1 && guarded_samples==58*SAMPLES && queued_frames==34);
+        assert(guard_quiet_ms==20 && guard_late_ms==20);
         exit(0);
     }
     for(int i=0;i<SAMPLES;i++) f.data[i]=t;

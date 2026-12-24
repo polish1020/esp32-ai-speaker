@@ -55,6 +55,7 @@ extern atomic_uint wake_audio_ms, wake_compute_ms;
 extern atomic_uint wake_phrase, wake_score;
 extern atomic_bool keyword_guard;
 extern atomic_uint guarded_samples, keyword_breaks;
+extern atomic_uint guard_late_ms, guard_quiet_ms;
 bool voice_xiaodou_wake(void);
 bool voice_start(uint32_t epoch, provider_t provider, bool keyword);
 bool cloud_configured(provider_t provider);

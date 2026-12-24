@@ -113,13 +113,14 @@ async function refresh(){
       const row=table.insertRow();
       for(const val of values)row.insertCell().textContent=val;
     };
-    add(["开机秒数","网络","信号 dBm","断开次数","原因码","工具","对话","丢帧","队列峰值","CPU 0","CPU 1","内部空闲 KiB"]);
+    add(["开机秒数","网络","信号 dBm","断开次数","原因码","工具","对话","丢帧","队列峰值","CPU 0","CPU 1","内部空闲 KiB","唤醒推理累计 ms","播报跳帧累计 ms","播报静音判定累计 ms"]);
     const load=v=>v<=100?v+"%":"—";
     for(const row of d.rows.reverse()){
       const p=Object.fromEntries(d.columns.map((k,i)=>[k,row[i]]));
       add([(p.ms/1000).toFixed(1),p.online?"在线":"未连接",p.rssi||"—",p.disconnects,
            p.reason||"—",p.tools?"已连接":"未连接",({Idle:"待机",Speaking:"播放",Listening:"聆听"})[p.phase],p.drops,p.queue_max,
-           load(p.cpu0),load(p.cpu1),p.internal_free===undefined?"—":(p.internal_free/1024).toFixed(1)]);
+           load(p.cpu0),load(p.cpu1),p.internal_free===undefined?"—":(p.internal_free/1024).toFixed(1),
+           p.wake_audio_ms??"—",p.guard_late_ms??"—",p.guard_quiet_ms??"—"]);
     }
     set("summary",(d.enabled?"正在采集":"已暂停")+" · "+d.rows.length+" 条 · 启动原因码 "+d.reset);
     if(d.rows.length)history.append(table);

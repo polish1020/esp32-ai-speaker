@@ -245,6 +245,7 @@ typedef struct {
     uint32_t ms, drops, queue, disconnects, reason, moves, internal, psram, stack;
     uint32_t joined, final, pcm;
     unsigned cpu[2], internal_free, overruns, gaps, wake_ms, face;
+    unsigned audio_ms, late_ms, quiet_ms, candidates, processed_peak, clips, breaks;
     int peaks[4], rssi;
     phase_t phase;
     bool online, tools;
@@ -253,6 +254,7 @@ typedef struct {
     unsigned next, count;
     bool paused;
     int peaks[4];
+    unsigned processed_peak;
     sample_t rows[SAMPLE_LIMIT];
     cpu_sample_t previous_cpu;
 } history_t;
@@ -268,6 +270,9 @@ static void sample(phase_t phase, bool online) {
             if (peak > history->peaks[i])
                 history->peaks[i] = peak;
         }
+        unsigned peak = afe_peak;
+        if (peak > history->processed_peak)
+            history->processed_peak = peak;
         uint32_t ms = now_ms();
         bool tools = device_tools_online();
         sample_t *last = &history->rows[(history->next + SAMPLE_LIMIT - 1) % SAMPLE_LIMIT];
@@ -285,7 +290,11 @@ static void sample(phase_t phase, bool online) {
                 .joined = voice_trace.joined, .final = voice_trace.final, .pcm = voice_trace.pcm,
                 .internal_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                 .overruns = bsp_rx_overruns(), .gaps = tts_gaps, .wake_ms = wake_compute_ms, .face = dial_face(),
+                .audio_ms = wake_audio_ms, .late_ms = guard_late_ms, .quiet_ms = guard_quiet_ms,
+                .candidates = wake_candidates, .processed_peak = history->processed_peak,
+                .clips = clip_frames, .breaks = keyword_breaks,
             };
+            history->processed_peak = 0;
             cpu_sample(&history->previous_cpu, row->cpu);
             if (online && esp_wifi_sta_get_rssi(&row->rssi) != ESP_OK)
                 row->rssi = 0;
@@ -386,18 +395,21 @@ static esp_err_t diagnostics(httpd_req_t *r) {
         "\"disconnects\",\"reason\",\"moves\",\"tools\",\"phase\",\"ref\",\"mic1\",\"unused\",\"mic2\","
         "\"drops\",\"queue_max\",\"internal_min\",\"psram_min\",\"ui_stack_min\","
         "\"joined_ms\",\"final_ms\",\"pcm_ms\",\"cpu0\",\"cpu1\",\"internal_free\","
-        "\"rx_overruns\",\"tts_gaps\",\"wake_compute_ms\",\"face\"],\"rows\":[",
+        "\"rx_overruns\",\"tts_gaps\",\"wake_compute_ms\",\"face\",\"wake_audio_ms\","
+        "\"guard_late_ms\",\"guard_quiet_ms\",\"candidates\",\"afe_peak\",\"mic_clips\",\"breaks\"],\"rows\":[",
         esp_app_get_description()->version, esp_reset_reason(), copy->paused ? "false" : "true");
     for (unsigned i = 0; i < copy->count && used < capacity; i++) {
         sample_t *p = &copy->rows[(copy->next + SAMPLE_LIMIT - copy->count + i) % SAMPLE_LIMIT];
         used += snprintf(body + used, capacity - used,
-            "%s[%u,%d,%d,%u,%u,%u,%d,\"%s\",%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u]",
+            "%s[%u,%d,%d,%u,%u,%u,%d,\"%s\",%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,"
+            "%u,%u,%u,%u,%u,%u,%u]",
             i ? "," : "", (unsigned)p->ms, p->online, p->rssi, (unsigned)p->disconnects,
             (unsigned)p->reason, (unsigned)p->moves, p->tools, phase_name(p->phase),
             p->peaks[0], p->peaks[1], p->peaks[2], p->peaks[3], (unsigned)p->drops,
             (unsigned)p->queue, (unsigned)p->internal, (unsigned)p->psram, (unsigned)p->stack,
             (unsigned)p->joined, (unsigned)p->final, (unsigned)p->pcm,
-            p->cpu[0], p->cpu[1], p->internal_free, p->overruns, p->gaps, p->wake_ms, p->face);
+            p->cpu[0], p->cpu[1], p->internal_free, p->overruns, p->gaps, p->wake_ms, p->face,
+            p->audio_ms, p->late_ms, p->quiet_ms, p->candidates, p->processed_peak, p->clips, p->breaks);
     }
     free(copy);
     if (used > capacity - 2) {
