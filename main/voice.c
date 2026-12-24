@@ -347,6 +347,9 @@ static void capture(void *arg) {
 static const esp_mn_iface_t *mn;
 static model_iface_data_t *recognizer;
 static int16_t *samples;
+enum { PRE_ROLL = 16 * 224 };
+static int16_t *pre_roll;
+static int saved_samples, hold_samples;
 static int chunk, used;
 static bool in_speech;
 atomic_uint wake_vad, wake_candidates, wake_hits;
@@ -362,7 +365,8 @@ static bool init_keyword(char *name) {
         return false;
     chunk = mn->get_samp_chunksize(recognizer);
     samples = heap_caps_malloc(chunk * sizeof(*samples), MALLOC_CAP_SPIRAM);
-    if (!samples || esp_mn_commands_alloc(mn, recognizer) != ESP_OK)
+    pre_roll = heap_caps_malloc(PRE_ROLL * sizeof(*pre_roll), MALLOC_CAP_SPIRAM);
+    if (!samples || !pre_roll || esp_mn_commands_alloc(mn, recognizer) != ESP_OK)
         return false;
     // MultiNet scores a phrase, not a substring. Both forms wake the same
     // session. A greeting alone must never open the microphone upstream.
@@ -450,6 +454,34 @@ static bool wake_detected(const afe_fetch_result_t *frame, uint32_t epoch) {
     return detected;
 }
 
+// AFE VAD can remain silent for an entire quiet name after a long idle.
+// Retain only the onset locally. The keyword model still decides both names.
+static bool idle_keyword(const afe_fetch_result_t *frame, unsigned peak) {
+    if (!recognizer)
+        return false;
+    int n = frame->data_size / 2;
+    bool near_output = (uint32_t)now_ms() - last_output_ms < 1000;
+    if (!near_output && peak >= 56)
+        hold_samples = 16 * 896;
+    if (frame->vad_state != VAD_SPEECH && hold_samples <= 0) {
+        in_speech = false;
+        int take = n < PRE_ROLL ? n : PRE_ROLL;
+        int keep = saved_samples < PRE_ROLL - take ? saved_samples : PRE_ROLL - take;
+        memmove(pre_roll, pre_roll + saved_samples - keep, keep * sizeof(*pre_roll));
+        memcpy(pre_roll + keep, frame->data + n - take, take * sizeof(*pre_roll));
+        saved_samples = keep + take;
+        return false;
+    }
+    if (hold_samples > 0)
+        hold_samples -= n;
+    afe_fetch_result_t input = *frame;
+    input.vad_state = VAD_SPEECH;
+    input.vad_cache = pre_roll;
+    input.vad_cache_size = saved_samples * sizeof(*pre_roll);
+    saved_samples = 0;
+    return wake_detected(&input, 0);
+}
+
 static void process(void *arg) {
     pcm_frame_t frame = {0};
     int fill = 0;
@@ -488,10 +520,11 @@ static void process(void *arg) {
             fill = 0;
             silent_frames = 0;
             next_frame = 0;
-            if (wake_detected(result, 0) && !live && post((speaker_event_t){.kind = WAKE, .value = 1}))
+            if (idle_keyword(result, peak) && !live && post((speaker_event_t){.kind = WAKE, .value = 1}))
                 ++wake_hits;
             continue;
         }
+        saved_samples = hold_samples = 0;
         // Keep the ASR clock running with silence throughout actual playback,
         // including pauses between packets and the DAC/AFE tail. Only a local
         // name match can start a fresh turn. Tag it with both generation IDs.

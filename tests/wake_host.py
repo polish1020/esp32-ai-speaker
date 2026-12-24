@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([exe], check=True)
 print("PASS: BOX speaker cancellation, crossfade, saturation and idle mix")
 
-wake = src[src.index("static bool wake_detected("):src.index("static void process(")]
+wake = src[src.index("static bool wake_detected("):src.index("// AFE VAD can remain silent")]
 stubs = r"""
 #include <assert.h>
 #include <stdint.h>
@@ -85,6 +85,58 @@ with tempfile.TemporaryDirectory() as tmp:
                    input=stubs + wake + cases, text=True, check=True)
     subprocess.run([exe], check=True)
 print("PASS: priority restored on cache hit, normal detection, silence and concurrent wake")
+
+idle = src[src.index("static bool idle_keyword("):src.index("static void process(")]
+idle_stubs = r"""
+#include <stdint.h>
+#include <stdbool.h>
+#include <assert.h>
+#include <string.h>
+enum { PRE_ROLL=16*224, VAD_SPEECH=1 };
+static int16_t pre_roll[PRE_ROLL];
+static int saved_samples, hold_samples, calls;
+static bool in_speech, recognizer=true;
+static unsigned last_output_ms;
+#define now_ms() 2000
+typedef struct {
+    int vad_state, vad_cache_size, data_size;
+    int16_t *vad_cache, *data;
+} afe_fetch_result_t;
+static bool wake_detected(const afe_fetch_result_t *f, uint32_t epoch) {
+    assert(!epoch && f->vad_state==VAD_SPEECH);
+    if (!calls++) {
+        assert(f->vad_cache_size==2*PRE_ROLL);
+        assert(f->vad_cache[0]==3 && f->vad_cache[PRE_ROLL-512]==9);
+    } else assert(!f->vad_cache_size);
+    return true;
+}
+"""
+idle_cases = r"""
+int main(void) {
+    int16_t pcm[512]={0};
+    afe_fetch_result_t f={.data_size=sizeof pcm, .data=pcm};
+    for (int i=1;i<=9;i++) {
+        pcm[0]=i;
+        assert(!idle_keyword(&f, 22));
+    }
+    assert(idle_keyword(&f, 70) && !saved_samples && !f.vad_state);
+    for(int i=0;i<27;i++) assert(idle_keyword(&f, 10));
+    assert(!idle_keyword(&f, 10));
+    last_output_ms=1500;
+    assert(!idle_keyword(&f, 128));
+    saved_samples=0;
+    f.vad_state=VAD_SPEECH;
+    assert(idle_keyword(&f, 30));
+    recognizer=false;
+    assert(!idle_keyword(&f, 90));
+}
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    exe = Path(tmp) / "idle"
+    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-x", "c", "-", "-o", exe],
+                   input=idle_stubs + idle + idle_cases, text=True, check=True)
+    subprocess.run([exe], check=True)
+print("PASS: weak onset, bounded pre-roll, hold, loudspeaker tail and missing model")
 
 # Run the actual chunk assembler and command dispatch, including stale results.
 keyword = src[src.index("static bool keyword_audio("):src.index("static bool wake_detected(")]
@@ -179,6 +231,8 @@ typedef struct { uint32_t epoch; int16_t pcm[SAMPLES]; bool reference; } pcm_fra
 typedef struct { int kind, value; uint32_t epoch, stream; } speaker_event_t;
 typedef struct { int ret_value, data_size, vad_state; int16_t *data; } afe_fetch_result_t;
 static unsigned live=4, stream_id=9, playing_stream=9, last_output_ms, active_provider=AGENT;
+static int saved_samples, hold_samples;
+#define idle_keyword(f, peak) false
 static unsigned afe_peak, processed_samples, wake_hits, guarded_samples, dropped_frames;
 static unsigned queued_frames, backlog_max, ref_peak, hits;
 static int t, model, *recognizer=&model;
