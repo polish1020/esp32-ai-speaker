@@ -48,7 +48,7 @@ static void utilization(unsigned busy[2]) {
 #endif
 }
 voice_trace_t voice_trace;
-#define BATCH 24
+#define BATCH 16
 typedef struct {
     uint32_t ms;
     const char *name;
@@ -290,7 +290,7 @@ static bool remember(const char *hash, const char *v) {
 static unsigned cache_bytes;
 static bool cache_disabled;
 
-static bool idle_for_cache(void) {
+bool ops_idle(void) {
     state_t current;
     return !control_updating() && xQueuePeek(states, &current, 0) &&
            current.phase == IDLE && !current.pending && !current.settings && current.healthy;
@@ -323,7 +323,7 @@ static bool stage_sd(FILE **source, const char *hash, int size, update_budget_t 
     esp_tls_t *link = open_direct(hash, offset, &remaining);
     bool io_error = false;
     if (link && remaining == size - offset) {
-        while (remaining && now_ms() < end && idle_for_cache()) {
+        while (remaining && now_ms() < end && ops_idle()) {
             int n = esp_tls_conn_read(link, block, remaining > 4096 ? 4096 : remaining);
             if (n <= 0)
                 break;
@@ -341,7 +341,7 @@ static bool stage_sd(FILE **source, const char *hash, int size, update_budget_t 
         cache_disabled = true;
         cache_bytes = 0;
         ops_log("download_failed");
-    } else if (cache_bytes == (unsigned)offset && idle_for_cache()) {
+    } else if (cache_bytes == (unsigned)offset && ops_idle()) {
         update_failed(budget, hash, now_ms());
         ops_log("download_failed");
     }
@@ -492,14 +492,14 @@ static void process(cJSON *obj, state_t s) {
     static update_budget_t budget;
     if (!update_allowed(&budget, hash, now_ms()) || s.settings)
         return;
-    if (s.phase != IDLE || !s.healthy || !ops_healthy() || !idle_for_cache()) {
+    if (s.phase != IDLE || !s.healthy || !ops_healthy() || !ops_idle()) {
         ops_log("busy");
         return;
     }
     FILE *source = NULL;
     if (stage_sd(&source, hash, size->valueint, &budget))
         return;
-    if (!idle_for_cache() || !control_lock_update()) {
+    if (!ops_idle() || !control_lock_update()) {
         if (source)
             fclose(source);
         ops_log("busy");
@@ -521,6 +521,22 @@ static void process(cJSON *obj, state_t s) {
         ops_log(error);
     }
     control_release_update(!error);
+}
+
+// Stable only for this pairing. Never send raw AP addresses or SSIDs.
+static uint32_t node_id(unsigned *channel) {
+    wifi_ap_record_t ap;
+    if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK)
+        return 0;
+    *channel = ap.primary;
+    uint8_t msg[14] = "mesh-ap:", digest[32];
+    memcpy(msg + 8, ap.bssid, 6);
+    if (mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
+                        (const unsigned char *)auth + 7, 64, msg, sizeof msg, digest))
+        return 0;
+    uint32_t value;
+    memcpy(&value, digest, sizeof value);
+    return value;
 }
 
 static bool heartbeat(state_t s) {
@@ -553,6 +569,8 @@ static bool heartbeat(state_t s) {
         int rssi = 0;
         if (esp_wifi_sta_get_rssi(&rssi) != ESP_OK || rssi > 0 || rssi < -127)
             rssi = 0;
+        unsigned channel = 0;
+        unsigned node = node_id(&channel);
         int extra = snprintf(report + pos, sizeof report - pos,
             "],\"diag\":{\"epoch\":%u,\"wake\":%u,\"echo_skipped\":%u,\"tts\":%u,"
             "\"gaps\":%u,\"dac_ms\":%u,\"dac_errors\":%u,\"touch_errors\":%u,"
@@ -560,7 +578,8 @@ static bool heartbeat(state_t s) {
             "\"vad\":%u,\"candidates\":%u,\"speech\":%u,\"joined_ms\":%u,\"start_ms\":%u,"
             "\"final_ms\":%u,\"text_ms\":%u,\"pcm_ms\":%u,\"farewell_ms\":%u,\"exits\":%u,"
             "\"cpu0\":%u,\"cpu1\":%u,\"ui_ms\":%u,\"flush_ms\":%u,\"polls\":%u,"
-            "\"press\":%u,\"rssi_loss\":%u,\"backlog\":%u,\"internal\":%u,\"sd\":%u,\"cached\":%u}}",
+            "\"press\":%u,\"rssi_loss\":%u,\"backlog\":%u,\"internal\":%u,\"sd\":%u,\"cached\":%u,"
+            "\"node\":%u,\"channel\":%u,\"scans\":%u,\"moves\":%u}}",
             (unsigned)s.epoch, (unsigned)wake_hits, (unsigned)echo_skipped, (unsigned)tts_sessions,
             (unsigned)tts_gaps, (unsigned)dac_interval_ms, (unsigned)dac_errors, (unsigned)touch_errors,
             (unsigned)local_asr, (unsigned)local_models, (unsigned)local_tools, (unsigned)local_spoken,
@@ -571,7 +590,7 @@ static bool heartbeat(state_t s) {
             (unsigned)full_flush_ms, (unsigned)touch_polls, (unsigned)touch_reports,
             (unsigned)-rssi, (unsigned)backlog_max,
             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
-            (unsigned)sd_mounted(), cache_bytes);
+            (unsigned)sd_mounted(), cache_bytes, node, channel, mesh_scans(), mesh_moves());
         if (extra < 0 || extra >= sizeof report - pos)
             return false;
         esp_tls_t *tls = open_direct(NULL, 0, &n);
@@ -604,6 +623,7 @@ static void task(void *arg) {
     int64_t next = 0, earliest = 0;
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(1000));
+        mesh_poll();
         if (time(NULL) < 1704067200 || now_ms() < earliest ||
             (now_ms() < next && !uxQueueMessagesWaiting(logs)) || control_updating() ||
             !xQueuePeek(states, &s, 0) || (s.provider == LOCAL && s.phase != IDLE && !direct()))

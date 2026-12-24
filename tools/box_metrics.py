@@ -26,11 +26,13 @@ def summarize(lines, now):
             pending_wake = last_joined = None
         stats = {"utc": ts, "age_s": int((now - stamp).total_seconds()),
                  "version": row["version"], "mode": row["provider"], "state": row["state"]}
-        for k in ("cpu0", "cpu1", "ui_ms", "flush_ms", "backlog", "internal", "sd", "cached"):
+        for k in ("cpu0", "cpu1", "ui_ms", "flush_ms", "backlog", "internal", "sd", "cached", "channel", "scans", "moves"):
             if k in diag and not (k.startswith("cpu") and diag[k] == 101):
                 stats[k] = diag[k]
         if diag.get("rssi_loss"):
             stats["rssi_dbm"] = -diag["rssi_loss"]
+        if same and diag.get("node") and before.get("node") and diag["node"] != before["node"]:
+            stats["node_changed"] = True
         if same:
             elapsed = row["uptime"] - prev["uptime"]
             for k in ("polls", "press", "touch_errors", "vad", "candidates", "wake", "speech",

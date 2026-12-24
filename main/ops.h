@@ -22,3 +22,7 @@ bool control_lock_update(void);
 void control_release_update(bool reboot);
 bool control_updating(void);
 bool control_voice(bool active);
+bool ops_idle(void);
+void mesh_poll(void);
+unsigned mesh_scans(void);
+unsigned mesh_moves(void);

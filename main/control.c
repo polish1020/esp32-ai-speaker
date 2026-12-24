@@ -1,5 +1,6 @@
 #include "speaker.h"
 #include "ops.h"
+#include "mesh.h"
 #include "local.h"
 #include "dial.h"
 extern atomic_uint touch_polls, touch_reports, touch_errors, full_flush_ms;
@@ -35,11 +36,18 @@ static int64_t rollback_at;
 static atomic_int reboot_at;
 static esp_timer_handle_t retry;
 static bool configured;
+static atomic_bool scan_done, planned_reconnect;
+static atomic_uint wifi_generation, scan_count, move_count;
+static mesh_policy_t mesh;
 
-static void connect_later(void *arg) { esp_wifi_connect(); }
+static void connect_later(void *arg) {
+    if (esp_wifi_connect() != ESP_OK)
+        esp_timer_start_once(retry, 5000000);
+}
 
 static void network_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     if (base == IP_EVENT) {
+        planned_reconnect = false;
         device_tools_network(true);
         esp_netif_sntp_start();
         ip_event_got_ip_t *ev = data;
@@ -47,15 +55,84 @@ static void network_event(void *arg, esp_event_base_t base, int32_t id, void *da
         snprintf(event.text, sizeof event.text, IPSTR, IP2STR(&ev->ip_info.ip));
         ESP_LOGI("network", "IP %s", event.text);
         post(event);
+    } else if (id == WIFI_EVENT_SCAN_DONE) {
+        scan_done = true;
     } else if (id == WIFI_EVENT_STA_START && configured) {
         esp_wifi_connect();
     } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
+        ++wifi_generation;
         device_tools_network(false);
         post((speaker_event_t){.kind = OFFLINE});
         if (configured)
-            esp_timer_start_once(retry, 5000000);
+            esp_timer_start_once(retry, atomic_exchange(&planned_reconnect, false) ? 250000 : 5000000);
     }
 }
+
+// Called only on the ops worker, never inside a telemetry or OTA transfer.
+// A wake or local update preempts a background scan. No BSSID is pinned:
+// reconnect uses the normal all-channel, WPA2-or-better association path.
+static bool scan_allowed(void) {
+    return !pending && !voice_busy && !updating && !reboot_at && !planned_reconnect && ops_idle();
+}
+
+void mesh_poll(void) {
+    int64_t now = now_ms();
+    int rssi = 0;
+    bool idle = scan_allowed();
+    if (idle && (now < mesh.scan_at || now < mesh.sample_at))
+        return;
+    if (idle && esp_wifi_sta_get_rssi(&rssi) != ESP_OK)
+        rssi = 0;
+    if (!mesh_sample(&mesh, now, rssi, idle))
+        return;
+    wifi_ap_record_t current, candidate;
+    unsigned generation = wifi_generation;
+    if (esp_wifi_sta_get_ap_info(&current) != ESP_OK || !current.ssid[0])
+        return;
+    wifi_scan_config_t cfg = {
+        .ssid = current.ssid, .scan_type = WIFI_SCAN_TYPE_ACTIVE,
+        .scan_time.active = {.min = 25, .max = 65},
+    };
+    scan_done = false;
+    if (!scan_allowed() || esp_wifi_scan_start(&cfg, false) != ESP_OK)
+        return;
+    ++scan_count;
+    while (!scan_done && scan_allowed() && generation == wifi_generation && now_ms() - now < 4000)
+        vTaskDelay(pdMS_TO_TICKS(25));
+    if (!scan_done) {
+        esp_wifi_scan_stop();
+        esp_wifi_clear_ap_list();
+        return;
+    }
+    int best = -127;
+    uint16_t count = 0;
+    if (esp_wifi_scan_get_ap_num(&count) == ESP_OK) {
+        for (uint16_t i = 0; i < count; ++i) {
+            if (esp_wifi_scan_get_ap_record(&candidate) != ESP_OK)
+                break;
+            if (candidate.authmode == current.authmode &&
+                !strncmp((const char *)candidate.ssid, (const char *)current.ssid, 32) &&
+                memcmp(candidate.bssid, current.bssid, sizeof current.bssid) &&
+                candidate.rssi > best && candidate.rssi < 0)
+                best = candidate.rssi;
+        }
+    }
+    esp_wifi_clear_ap_list();
+    if (!scan_allowed() || generation != wifi_generation ||
+        esp_wifi_sta_get_rssi(&rssi) != ESP_OK || !mesh_improvement(rssi, best))
+        return;
+    planned_reconnect = true;
+    if (voice_busy || updating || pending || !ops_idle() || generation != wifi_generation ||
+        esp_wifi_disconnect() != ESP_OK) {
+        planned_reconnect = false;
+        return;
+    }
+    ++move_count;
+    mesh.scan_at = now_ms() + 300000;
+}
+
+unsigned mesh_scans(void) { return scan_count; }
+unsigned mesh_moves(void) { return move_count; }
 
 // USB-only provisioning. Never echo input or put credentials in logs.
 static bool provision(cJSON *root) {
@@ -225,7 +302,7 @@ bool control_pending(void) { return pending; }
 bool control_updating(void) { return updating; }
 bool control_voice(bool active) {
     voice_busy = active;
-    if (active && updating) {
+    if (active && (updating || planned_reconnect)) {
         voice_busy = false;
         return false;
     }
@@ -234,7 +311,7 @@ bool control_voice(bool active) {
 bool control_lock_update(void) {
     if (atomic_exchange(&updating, true))
         return false;
-    if (pending || reboot_at || voice_busy) {
+    if (pending || reboot_at || voice_busy || planned_reconnect) {
         updating = false;
         return false;
     }

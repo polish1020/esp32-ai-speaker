@@ -6,6 +6,19 @@ from tools.box_metrics import idle_samples, summarize
 
 
 class Timeline(unittest.TestCase):
+    def test_node_changes_without_exporting_identifiers(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+
+        def row(node, boot="a"):
+            return now.isoformat() + " " + json.dumps(dict(
+                version="0.4.31", provider="agent", state="Idle", boot=boot, uptime=100,
+                diag=dict(node=node, channel=6, scans=1, moves=1)))
+
+        stats = list(summarize([row(55313), row(55313), row(12345), row(0), row(44332,"b")], now))
+        self.assertEqual([i for i,r in enumerate(stats) if r.get("node_changed")], [2])
+        self.assertNotIn("55313", str(stats))
+        self.assertEqual(stats[1]["channel"], 6)
+
     def test_wake_to_ready_across_reports(self):
         now = datetime.datetime.now(datetime.timezone.utc)
 

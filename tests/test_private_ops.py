@@ -123,10 +123,13 @@ class PrivateOpsTest(unittest.TestCase):
         trace = dict.fromkeys("vad candidates speech joined_ms start_ms final_ms text_ms pcm_ms farewell_ms exits".split(), 20)
         extended = {**self.diag, **trace}
         perf = dict.fromkeys("cpu0 cpu1 ui_ms flush_ms polls press rssi_loss backlog internal".split(), 5)
-        for diag in (self.diag, extended, {**extended, **perf}, {**extended, **perf, "sd": 1, "cached": 41034}):
+        storage = {**extended, **perf, "sd": 1, "cached": 41034}
+        mesh = dict(storage, node=4294967295, channel=11, scans=4, moves=1)
+        for diag in (self.diag, extended, {**extended, **perf}, storage, mesh):
             self.assertEqual(self.report(dict(sample(), diag=diag)), {})
             self.assertEqual(visit.ops.latest(1)[0][2]["diag"], diag)
-        for bad in (dict(self.diag, vad=2), dict(extended, text_ms="no"),
+        for bad in (dict(mesh, channel=15), dict(mesh, node="MAC"), dict(mesh, ssid="hidden"),
+                    dict(storage, scans=2), dict(self.diag, vad=2), dict(extended, text_ms="no"),
                     dict(extended, transcript=1), dict(extended, speech=-1)):
             with self.assertRaises(ValueError):
                 self.report(dict(sample(), diag=bad))
