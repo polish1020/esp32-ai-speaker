@@ -34,8 +34,10 @@ class Peer:
         if self.input is None:
             self.input = hmac.digest(self.key, data, "sha256") + self.body
         elif self.output is None:
-            self.size, = struct.unpack("!I", data)
-            self.output = b""
+            self.size, = struct.unpack("!I", data[:4])
+            self.output = bytes(data[4:])
+            if self.body[:1] != b"I":
+                assert self.timeout is None and len(self.output) == self.size
         else:
             if self.body[:1] == b"I":
                 assert len(data) <= 1376 and 0 < self.timeout <= 18
@@ -276,6 +278,32 @@ class PrivateOpsTest(unittest.TestCase):
             answer["sha"] = "d" * 64
             pref.write_text(json.dumps(dict(sha=answer["sha"], until=int(time.time())+300)))
             self.assertFalse(deferred(5))
+
+    def test_lost_manifest_is_reoffered_without_offset_change(self):
+        pref = self.root / "prefer_fast.json"
+        answer = dict(sha="a" * 64, size=1000)
+        pref.write_text(json.dumps(dict(sha=answer["sha"], until=int(time.time()) + 600)))
+        progress = {}
+
+        def deferred(now, delay, offset=100, sd=1):
+            with patch("time.monotonic", return_value=now):
+                return visit.defer_image(answer, now-delay, dict(sd=sd, cached=offset), progress)
+
+        self.assertFalse(deferred(10, 4))
+        self.assertTrue(deferred(129, 4))
+        self.assertFalse(deferred(130, 4))
+        self.assertTrue(deferred(250, 8))
+        self.assertTrue(deferred(429, 8))
+        self.assertTrue(deferred(430, 8, sd=0))
+        self.assertTrue(deferred(430, 8, offset=1001))
+        self.assertFalse(deferred(430, 8))
+        self.assertTrue(deferred(431, 2))
+        self.assertFalse(deferred(432, 4, offset=200))
+        self.assertFalse(deferred(433, 1, offset=200))
+        self.assertFalse(deferred(434, 8, offset=1000))
+        progress.clear()
+        self.assertTrue(deferred(500, 4, offset=0))
+        self.assertFalse(deferred(620, 4, offset=0))
 
     def test_authenticated_resume_across_interrupted_downloads(self):
         image = bytes(range(256)) * 300

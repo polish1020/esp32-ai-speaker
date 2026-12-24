@@ -66,23 +66,35 @@ def defer_image(answer, accepted, diag=None, progress=None):
             return False
     except (OSError, KeyError, ValueError, TypeError):
         return False
-    elapsed = time.monotonic() - accepted
+    now = time.monotonic()
+    elapsed = now - accepted
     # Includes TLS setup and the authenticated report. Only a heuristic:
     # fast setup cannot guarantee good throughput through the full download.
     print(f"OTA report_ms={int(elapsed * 1000)}", flush=True)
-    # A complete SD cache only needs a signed manifest to start local verification.
-    # For a partial cache, allow a slower offer once per advancing offset. A
-    # stalled device must wait for a quick link to protect its three-try budget.
-    cached = (diag or {}).get("cached", 0)
-    if cached > 0 and diag.get("sd") == 1 and cached <= answer.get("size", 0):
-        if cached == answer["size"]:
-            return False
-        if progress is not None and cached > progress.get(answer["sha"], 0) and elapsed <= 6:
-            progress.clear()
-            progress[answer["sha"]] = cached
-            print(f"OTA resume offer cached={cached}", flush=True)
-            return False
-    return elapsed > 1.2
+    # Issuing a manifest does not prove that the BOX received it. Never wait
+    # forever for a new offset if an offer (or the next connection) was lost.
+    cached = (diag or {}).get("cached")
+    size = answer.get("size", 0)
+    if cached is None or diag.get("sd") != 1 or not 0 <= cached <= size or not size:
+        return elapsed > 1.2
+    if cached == size:
+        return False  # Local validation needs the signed manifest, no new bytes.
+    if progress is None:
+        return elapsed > 1.2
+
+    sha = answer["sha"]
+    if sha not in progress:
+        progress.clear()
+        progress[sha] = (0, now)
+    high, last = progress[sha]
+    age = now - last
+    # Fast links can always try. On slower links, leave room for the device's
+    # own 60s/300s backoff. A poor link gets a periodic chance, not every poll.
+    if elapsed > 1.2 and age < 300 and not (elapsed <= 6 and (cached > high or age >= 120)):
+        return True
+    progress[sha] = (max(high, cached), now)
+    print(f"OTA resume offer cached={cached} age_s={int(age)}", flush=True)
+    return False
 
 
 # Single migration from the specific installed V2 build. Both firmware hashes
@@ -231,10 +243,13 @@ def transfer(conn, token, accepted=None, progress=None):
         return
     # Keep reports on the short timeout. Limit image writes to one MSS
     # including TLS overhead on the BOX (TCP MSS 1440, old window 5760).
-    conn.sendall(struct.pack("!I", len(data)))
+    header = struct.pack("!I", len(data))
     if kind in (b"R", b"B"):
-        conn.sendall(data)
+        # One small TLS record so a lost second packet cannot strand the length.
+        conn.sendall(header + data)
         return
+    conn.sendall(header)
+    print(f"OTA requested start={start} remaining={len(data)}", flush=True)
     deadline = time.monotonic() + 180
     chunk = 1376
     for offset in range(0, len(data), chunk):
