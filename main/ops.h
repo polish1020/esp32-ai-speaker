@@ -9,6 +9,7 @@ typedef struct {
 extern voice_trace_t voice_trace;
 extern atomic_uint ui_max_ms;
 void ops_init(void);
+void ops_network(bool online);
 bool ops_selection_live(provider_t target);
 const char *ops_voice_visit(char *url, size_t size);
 bool ops_save_visit(const char *json);

@@ -661,13 +661,18 @@ static bool heartbeat(state_t s) {
     return true;
 }
 
+// A soft reset can retain the clock while the station still waits for DHCP.
+// Skip offline polls without consuming the 15 s network failure backoff.
+static atomic_bool network_ready;
+void ops_network(bool online) { network_ready = online; }
+
 static void task(void *arg) {
     state_t s;
     int64_t next = 0, earliest = 0;
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         mesh_poll();
-        if (time(NULL) < 1704067200 || now_ms() < earliest ||
+        if (!network_ready || time(NULL) < 1704067200 || now_ms() < earliest ||
             (now_ms() < next && !uxQueueMessagesWaiting(logs)) || control_updating() ||
             !xQueuePeek(states, &s, 0) || (s.provider == LOCAL && s.phase != IDLE && !direct()))
             continue;

@@ -41,7 +41,7 @@ static int esp_tls_conn_read(esp_tls_t *s, unsigned char *buf, int len) {
     if (!available) return -1;
     if (cost && len>1) len=1;
     int n = available < len ? available : len;
-    memcpy(buf, "abcdefghi"+offset_expected, n);
+    memcpy(buf, &"abcdefghi"[offset_expected], n);
     offset_expected += n;
     available -= n;
     return n;

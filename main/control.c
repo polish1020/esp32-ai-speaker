@@ -48,6 +48,7 @@ static void connect_later(void *arg) {
 static void network_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     if (base == IP_EVENT) {
         planned_reconnect = false;
+        ops_network(true);
         device_tools_network(true);
         esp_netif_sntp_start();
         ip_event_got_ip_t *ev = data;
@@ -61,6 +62,7 @@ static void network_event(void *arg, esp_event_base_t base, int32_t id, void *da
         esp_wifi_connect();
     } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
         ++wifi_generation;
+        ops_network(false);
         device_tools_network(false);
         post((speaker_event_t){.kind = OFFLINE});
         if (configured)
