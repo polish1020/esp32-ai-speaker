@@ -101,6 +101,14 @@ static const char *set_level(event_kind_t kind, int value) {
     return save("vol", volume) ? NULL : "storage";
 }
 
+static void change_level(bool sound, int step, bool notify) {
+    int next = adjust_level(sound ? volume : brightness, step, sound ? 0 : 5);
+    if (set_level(sound ? VOLUME : BACKLIGHT, next))
+        message("设置失败");
+    else if (notify)
+        message(sound ? "音量已调整" : "亮度已调整");
+}
+
 static void stop(void) {
     device_tools_cancel();
     voice_stop();
@@ -164,13 +172,9 @@ static void handle(speaker_event_t e) {
         message("");
         break;
     case VOLUME_STEP:
-    case LIGHT_STEP: {
-        bool sound = e.kind == VOLUME_STEP;
-        int next = adjust_level(sound ? volume : brightness, e.value, sound ? 0 : 5);
-        if (set_level(sound ? VOLUME : BACKLIGHT, next))
-            message("设置失败");
+    case LIGHT_STEP:
+        change_level(e.kind == VOLUME_STEP, e.value, false);
         break;
-    }
     case BACKLIGHT:
     case VOLUME:
         if (set_level(e.kind, e.value))
@@ -242,22 +246,11 @@ static void handle(speaker_event_t e) {
         else {
             session.active_ms = now_ms();
             device_action_t act = local_action(e.text);
-            switch (act) {
-            case LOUDER:
-            case QUIETER:
-                handle((speaker_event_t){.kind = VOLUME,
-                                         .value = adjust_level(volume, act == LOUDER ? 10 : -10, 0)});
-                message("音量已调整");
-                break;
-            case BRIGHTER:
-            case DIMMER:
-                handle((speaker_event_t){.kind = BACKLIGHT,
-                                         .value =
-                                             adjust_level(brightness, act == BRIGHTER ? 10 : -10, 5)});
-                message("亮度已调整");
-                break;
-            default:
+            if (act == NO_ACTION) {
                 message(e.text);
+            } else {
+                change_level(act == LOUDER || act == QUIETER,
+                             act == LOUDER || act == BRIGHTER ? 10 : -10, true);
             }
         }
         break;

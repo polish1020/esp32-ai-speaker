@@ -45,6 +45,8 @@ bool cloud_configured(provider_t provider) {
 
 static void emit(uint32_t epoch, event_kind_t kind, const char *text) {
     speaker_event_t event = {.kind = kind, .epoch = epoch};
+    if (kind == HEARD)
+        event.stream = voice_stream();
     if (text) {
         size_t n = strlen(text);
         if (n >= sizeof event.text) {
@@ -109,16 +111,18 @@ static void receive_event(uint32_t epoch) {
             caption[0] = 0;
         append_text(epoch, delta);
     } else if (!strcmp(type, ASR "completed") || !strcmp(type, ASR "failed")) {
-        if (!strcmp(type, ASR "completed"))
+        // The DSH gateway always opens an utterance with ASR started. Consume
+        // that turn once. Direct Seeduplex can send a final without a start.
+        bool completed = !strcmp(type, ASR "completed") && (active_provider == DOUBAO || speaking_over);
+        if (completed)
             voice_trace.final = (uint32_t)now_ms();
         speaking_over = false;
         const char *text = field(obj, "transcript");
         if (!text)
             text = field(obj, "text");
         // Direct Doubao has no gateway to label the final reply.
-        direct_farewell = active_provider == DOUBAO && !strcmp(type, ASR "completed") &&
-                          text && is_farewell(text);
-        if (text)
+        direct_farewell = active_provider == DOUBAO && completed && text && is_farewell(text);
+        if (completed && text)
             emit(epoch, HEARD, text);
         caption[0] = 0;
     } else if (!speaking_over && !(id && skipped[0] && !strcmp(id, skipped))) {
