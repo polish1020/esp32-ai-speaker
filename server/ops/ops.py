@@ -204,10 +204,14 @@ def db(read=False):
 def record(r, *, diagnostics=None):
     validate(r)
     if diagnostics is not None:
-        if type(diagnostics) is not dict or set(diagnostics) != {
+        base = {
             "epoch", "wake", "echo_skipped", "tts", "gaps", "dac_ms", "dac_errors",
             "touch_errors", "asr", "models", "tools", "spoken",
-        } or any(type(v) is not int or not 0 <= v <= 0xFFFFFFFF for v in diagnostics.values()):
+        }
+        trace = {"vad", "candidates", "speech", "joined_ms", "start_ms",
+                 "final_ms", "text_ms", "pcm_ms", "farewell_ms", "exits"}
+        if (type(diagnostics) is not dict or set(diagnostics) not in (base, base | trace)
+                or any(type(v) is not int or not 0 <= v <= 0xFFFFFFFF for v in diagnostics.values())):
             raise ValueError("Invalid device counters")
         r = dict(r, diag=diagnostics)
     now = int(time.time())

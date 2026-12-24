@@ -109,6 +109,17 @@ class PrivateOpsTest(unittest.TestCase):
         self.assertFalse((self.root / "events.db").exists())
         self.assertEqual(self.report(sample()), {})
 
+    def test_voice_trace_is_numeric_and_backward_compatible(self):
+        trace = dict.fromkeys("vad candidates speech joined_ms start_ms final_ms text_ms pcm_ms farewell_ms exits".split(), 20)
+        extended = {**self.diag, **trace}
+        for diag in (self.diag, extended):
+            self.assertEqual(self.report(dict(sample(), diag=diag)), {})
+            self.assertEqual(visit.ops.latest(1)[0][2]["diag"], diag)
+        for bad in (dict(self.diag, vad=2), dict(extended, text_ms="no"),
+                    dict(extended, transcript=1), dict(extended, speech=-1)):
+            with self.assertRaises(ValueError):
+                self.report(dict(sample(), diag=bad))
+
     def test_stop_scoped_to_conversation(self):
         row = dict(sample(), state="Listening", diag=self.diag)
         self.assertEqual(self.report(row), {})

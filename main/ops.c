@@ -21,6 +21,7 @@
 #include <stdio.h>
 
 extern atomic_uint touch_errors;
+voice_trace_t voice_trace;
 #define BATCH 24
 typedef struct {
     uint32_t ms;
@@ -415,10 +416,16 @@ static bool heartbeat(state_t s) {
         int extra = snprintf(report + pos, sizeof report - pos,
             "],\"diag\":{\"epoch\":%u,\"wake\":%u,\"echo_skipped\":%u,\"tts\":%u,"
             "\"gaps\":%u,\"dac_ms\":%u,\"dac_errors\":%u,\"touch_errors\":%u,"
-            "\"asr\":%u,\"models\":%u,\"tools\":%u,\"spoken\":%u}}",
+            "\"asr\":%u,\"models\":%u,\"tools\":%u,\"spoken\":%u,"
+            "\"vad\":%u,\"candidates\":%u,\"speech\":%u,\"joined_ms\":%u,\"start_ms\":%u,"
+            "\"final_ms\":%u,\"text_ms\":%u,\"pcm_ms\":%u,\"farewell_ms\":%u,\"exits\":%u}}",
             (unsigned)s.epoch, (unsigned)wake_hits, (unsigned)echo_skipped, (unsigned)tts_sessions,
             (unsigned)tts_gaps, (unsigned)dac_interval_ms, (unsigned)dac_errors, (unsigned)touch_errors,
-            (unsigned)local_asr, (unsigned)local_models, (unsigned)local_tools, (unsigned)local_spoken);
+            (unsigned)local_asr, (unsigned)local_models, (unsigned)local_tools, (unsigned)local_spoken,
+            (unsigned)wake_vad, (unsigned)wake_candidates, (unsigned)voice_trace.speech,
+            (unsigned)voice_trace.joined, (unsigned)voice_trace.start, (unsigned)voice_trace.final,
+            (unsigned)voice_trace.text, (unsigned)voice_trace.pcm, (unsigned)voice_trace.farewell,
+            (unsigned)voice_trace.exits);
         if (extra < 0 || extra >= sizeof report - pos)
             return false;
         esp_tls_t *tls = open_direct(NULL, &n);

@@ -129,6 +129,14 @@ static void play(const int16_t *mono, int count) {
         ++dac_errors;
 }
 
+static void write_pcm(const int16_t *pcm, int count, int64_t *previous) {
+    int64_t now = now_ms();
+    if (*previous && now - *previous > dac_interval_ms)
+        dac_interval_ms = now - *previous;
+    *previous = now;
+    play(pcm, count);
+}
+
 static void playback(void *arg) {
     int16_t out[SAMPLES], carry[3];
     static const int16_t tone[] = {0, 1567,  2896,  3784,  4096,  3784,  2896,  1567,
@@ -181,14 +189,20 @@ static void playback(void *arg) {
                 post((speaker_event_t){.kind = b.type == FAREWELL ? FAREWELL_END : PLAY_END,
                                        .epoch = b.epoch, .stream = b.id});
         } else if (b.epoch == live && b.id == stream_id && b.type == PCM24) {
-            if (active_provider == LOCAL && !streaming) {
-                while (b.id == stream_id && b.epoch == live && tts_buffered_stream != b.id &&
+            if (!streaming) {
+                while (active_provider == LOCAL && b.id == stream_id && b.epoch == live && tts_buffered_stream != b.id &&
                        uxQueueSpacesAvailable(output) > 1)
                     vTaskDelay(pdMS_TO_TICKS(5));
                 if (b.id != stream_id) {
                     free(b.pcm);
                     continue;
                 }
+                if (active_provider != LOCAL) {
+                    ++tts_sessions;
+                    if (!voice_trace.pcm)
+                        voice_trace.pcm = (uint32_t)now_ms();
+                }
+                previous_write = 0;
                 dac_interval_ms = 0;
                 streaming = true;
             } else if (starved) {
@@ -206,20 +220,15 @@ static void playback(void *arg) {
                 out[count++] = (carry[1] + 2 * carry[2]) / 3;
                 left = 0;
                 if (count == SAMPLES) {
-                    if (active_provider == LOCAL) {
+                    if (active_provider == LOCAL)
                         local_output_tick(b.epoch, b.id, played);
-                        int64_t now = now_ms();
-                        if (previous_write && now - previous_write > dac_interval_ms)
-                            dac_interval_ms = now - previous_write;
-                        previous_write = now;
-                    }
-                    play(out, count);
+                    write_pcm(out, count, &previous_write);
                     played += count;
                     count = 0;
                 }
             }
             if (count && b.id == stream_id) {
-                play(out, count);
+                write_pcm(out, count, &previous_write);
                 played += count;
             }
         }
@@ -341,7 +350,7 @@ static bool wake_detected(const afe_fetch_result_t *frame) {
 static void process(void *arg) {
     pcm_frame_t frame = {0};
     int fill = 0;
-    bool ready = false;
+    bool ready = false, active_speech = false;
     for (;;) {
         if (control_updating()) {
             vTaskDelay(pdMS_TO_TICKS(20));
@@ -355,12 +364,17 @@ static void process(void *arg) {
             ready = post((speaker_event_t){.kind = VOICE_READY});
         uint32_t epoch = live;
         if (!epoch) {
+            active_speech = false;
             fill = 0;
             if (wake_detected(result) && !live && post((speaker_event_t){.kind = WAKE, .value = 1}))
                 ++wake_hits;
             continue;
         }
         in_speech = false;
+        bool speech = result->vad_state == VAD_SPEECH;
+        if (speech && (!active_speech || frame.epoch != epoch))
+            ++voice_trace.speech;
+        active_speech = speech;
         if (frame.epoch != epoch) {
             frame.epoch = epoch;
             fill = 0;

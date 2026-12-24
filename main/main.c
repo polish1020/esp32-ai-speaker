@@ -250,8 +250,10 @@ static void handle(speaker_event_t e) {
         session_reply(&session, e.epoch, now_ms());
         break;
     case FAREWELL_END:
-        if (voice_stream_current(e.stream))
+        if (voice_stream_current(e.stream)) {
+            ++voice_trace.exits;
             handle((speaker_event_t){.kind = STOP});
+        }
         break;
     case PLAY_END:
         session.working = false;

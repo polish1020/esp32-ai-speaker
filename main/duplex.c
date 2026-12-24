@@ -80,9 +80,13 @@ static void receive_event(uint32_t epoch) {
     } else if (!strcmp(type, "agent.working")) {
         emit(epoch, WORKING, NULL);
     } else if (!strcmp(type, "session.created")) {
+        voice_trace.joined = (uint32_t)now_ms();
+        voice_trace.start = voice_trace.final = voice_trace.text = voice_trace.pcm = 0;
         joined = true;
         emit(epoch, CAPTION, "我在听");
     } else if (!strcmp(type, ASR "started")) {
+        voice_trace.start = (uint32_t)now_ms();
+        voice_trace.final = voice_trace.text = voice_trace.pcm = 0;
         speaking_over = true;
         direct_farewell = false;
         ++interruptions;
@@ -95,6 +99,8 @@ static void receive_event(uint32_t epoch) {
             caption[0] = 0;
         append_text(epoch, delta);
     } else if (!strcmp(type, ASR "completed") || !strcmp(type, ASR "failed")) {
+        if (!strcmp(type, ASR "completed"))
+            voice_trace.final = (uint32_t)now_ms();
         speaking_over = false;
         const char *text = field(obj, "transcript");
         if (!text)
@@ -108,9 +114,11 @@ static void receive_event(uint32_t epoch) {
     } else if (!speaking_over && !(id && skipped[0] && !strcmp(id, skipped))) {
         if (id)
             strlcpy(current_id, id, sizeof current_id);
-        if (!strcmp(type, "response.output_text.delta"))
+        if (!strcmp(type, "response.output_text.delta")) {
+            if (!voice_trace.text)
+                voice_trace.text = (uint32_t)now_ms();
             append_text(epoch, delta);
-        else if (!strcmp(type, "response.output_audio.delta")) {
+        } else if (!strcmp(type, "response.output_audio.delta")) {
             if (delta && *delta && !play_delta(epoch, delta))
                 failed = true;
         } else if (!strcmp(type, "response.output_audio.done")) {
@@ -120,6 +128,8 @@ static void receive_event(uint32_t epoch) {
                                     ? cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(obj, "end_session"))
                                     : direct_farewell;
                 direct_farewell = false;
+                if (farewell)
+                    voice_trace.farewell = (uint32_t)now_ms();
                 if (!finish_audio(epoch, farewell))
                     failed = true;
             }

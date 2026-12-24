@@ -2,6 +2,11 @@
 #include "speaker.h"
 #include "nvs.h"
 
+// Milliseconds since boot. Numeric-only diagnostics on the paired IP transport.
+typedef struct {
+    atomic_uint joined, start, final, text, pcm, farewell, exits, speech;
+} voice_trace_t;
+extern voice_trace_t voice_trace;
 void ops_init(void);
 bool ops_selection_live(provider_t target);
 const char *ops_voice_visit(char *url, size_t size);
