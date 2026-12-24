@@ -79,13 +79,24 @@ FROM_SHA = "9e29ba2109896ec90c4ced99bc24970d277cfdabf4321f563a7a362bb7725663"
 TO_SHA = "f2475921e0b66718515d4a05720b4d9dad4bd1092b11adaf724877af034e9a39"
 
 
+# A rolled back unit retains the last attempted digest in NVS. Permit
+# only the known first bridge after an observed return to ota_0.
+FIRST_BRIDGE = "a77dbe6b8e91f8f2473f94e951438d3c5d71f609613bc3523a22bde6bf1b3b53"
+
+
 def arm_rescue(path, expected):
     rows = ops.latest(1)
     if ops.release() or not rows or not 0 <= time.time() - rows[-1][1] < 45:
         raise ValueError("Need a fresh report and no other release")
     row = rows[-1][2]
+    source = row["attempt"]
+    if source == FIRST_BRIDGE and (expected == source or not any(
+        item["boot"] == row["boot"] and any(e[1] == "rollback" for e in item["events"])
+        for _, _, item in ops.latest(128)
+    )):
+        raise ValueError("Missing matching rollback evidence")
     if (not selectable(row) or row["version"] != "0.4.22" or row["slot"] != "ota_0"
-            or row["attempt"] != FROM_SHA or row["lost"] or row["dropped"]):
+            or source not in (FROM_SHA, FIRST_BRIDGE) or row["lost"] or row["dropped"]):
         raise ValueError("Unexpected source or unhealthy BOX")
     data = Path(path).read_bytes()
     m = ops.package(data)
@@ -96,7 +107,7 @@ def arm_rescue(path, expected):
         raise ValueError("Wrong rescue pair")
     # Keep the known LAN image in place. The first stage is granted only to
     # this particular boot, even if restoration returns to the old version.
-    m.update(origin=row["boot"], target=full, window=int(time.time()) + 3000)
+    m.update(origin=row["boot"], source=source, target=full, window=int(time.time()) + 3000)
     ops.atomic(ops.CONFIG / "rescue.bin", data)
     ops.atomic(ops.CONFIG / "release.json", json.dumps(m).encode())
     return m["sha"]
@@ -108,6 +119,10 @@ def rescue_grant(payload):
         return {}
     target = m["target"]
     parts = payload.split()
+    if (len(parts) == 4 and parts[:3] == ["BOX-V2-OPS-1", "rescue", m["sha"]]
+            and parts[3].startswith("-") and parts[3][1:].isdigit() and 0 < -int(parts[3]) < 67000):
+        print(f"BOX rescue status={-int(parts[3])}", flush=True)
+        return {}
     if (len(parts) != 4 or parts[:3] != ["BOX-V2-OPS-1", "rescue", m["sha"]]
             or not parts[3].isdigit() or not 0 <= int(parts[3]) <= target["size"]
             or target["sha"] != TO_SHA or time.time() >= target["expires"]):
@@ -142,7 +157,7 @@ def rescue_action(m, row, answer):
         if ack and row["slot"] == "ota_0" and row["boot"] != m["origin"]:
             return ops.action(row, dict(ack, confirm=ack["boot"], expires=m["expires"]), time.time())
         return {}
-    return answer if (row["boot"] == m["origin"] and row["attempt"] == FROM_SHA
+    return answer if (row["boot"] == m["origin"] and row["attempt"] == m["source"]
                       and time.time() < m["window"]) else {}
 
 

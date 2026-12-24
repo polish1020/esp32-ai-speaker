@@ -159,10 +159,13 @@ static bool remember(const char *hash, const char *v) {
         strlcpy(attempt, hash, sizeof attempt);
     return ok;
 }
-static bool mount_sd(void) {
+static esp_err_t sd_error;
+static bool mount_sd_at(int khz) {
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+    host.max_freq_khz = khz;
     slot.width = 1;
+    slot.d1 = slot.d2 = slot.d3 = GPIO_NUM_NC;
     slot.clk = 14;
     slot.cmd = 17;
     slot.d0 = 16;
@@ -170,7 +173,17 @@ static bool mount_sd(void) {
     esp_vfs_fat_sdmmc_mount_config_t config = {.max_files = 4, .format_if_mount_failed = false};
     sdmmc_card_t *card = NULL;
     esp_err_t err = esp_vfs_fat_sdmmc_mount("/sdcard", &host, &slot, &config, &card);
+    sd_error = err;
     return err == ESP_OK;
+}
+
+static bool mount_sd(void) {
+    // A software reset does not necessarily reset the card.
+    pause_ms(400);
+    if (mount_sd_at(10000))
+        return true;
+    pause_ms(900);
+    return mount_sd_at(5000);
 }
 
 static void event(void *arg, esp_event_base_t base, int32_t id, void *data) {
@@ -235,6 +248,8 @@ static bool authorized(int offset) {
     esp_tls_conn_destroy(tls);
     if (!ok)
         return false;
+    if (offset < 0)
+        return true;
     response[n] = 0;
     cJSON *obj = cJSON_ParseWithOpts(response, NULL, true);
     cJSON *exp = cJSON_GetObjectItemCaseSensitive(obj, "expires");
@@ -249,13 +264,24 @@ static bool authorized(int offset) {
 }
 
 // No broker or IP settings are compiled into the image.
+static void note(int code) {
+    // Negative values are diagnostic-only, never authorization to install.
+    for (int i = 0; i < 3 && direct(); i++) {
+        if (authorized(-code))
+            return;
+        pause_ms(800);
+    }
+}
+
 static bool fetch(void) {
     int pos = 0, stalls = 0;
     while (seconds() < 1800 && stalls < 10 && direct()) {
         int offset;
         FILE *f = ota_cache_open(STAGED, NEW, NEW_SIZE, &offset);
-        if (!f)
+        if (!f) {
+            note(4);
             return false;
+        }
         if (offset == NEW_SIZE)
             return fclose(f) == 0;
         if (!authorized(offset)) {
@@ -371,12 +397,35 @@ static bool replace(FILE *f, int size, const char *hash, const char *v) {
 // Before committing this bridge the bootloader still knows a good ota_0.
 // Withdrawing, no card, no Wi-Fi or any reset in that phase returns to it.
 static void trial(void) {
-    if (!esp_ota_check_rollback_is_possible() || !image_io(NULL, OLD_SIZE, OLD, NULL) || !network() ||
-        !fetch() || !backup())
+    if (!network())
         return;
+    note(1);
+    if (!esp_ota_check_rollback_is_possible()) {
+        note(2);
+        return;
+    }
+    if (!image_io(NULL, OLD_SIZE, OLD, NULL)) {
+        note(3);
+        return;
+    }
+    if (!mount_sd()) {
+        note(1000 + (sd_error & 0xffff));
+        return;
+    }
+    note(5);
+    if (!fetch()) {
+        note(6);
+        return;
+    }
+    if (!backup()) {
+        note(7);
+        return;
+    }
     FILE *f = checked(STAGED, NEW_SIZE, NEW);
-    if (!f)
+    if (!f) {
+        note(8);
         return;
+    }
     // Recheck the signed release after both sync/close and reread. Never
     // mark this app valid just because the Wi-Fi association succeeded.
     if (seconds() < 1860 && authorized(NEW_SIZE) && esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
@@ -411,8 +460,8 @@ void app_main(void) {
     if (self && other && self->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1 &&
         other->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_0 && self->size == 5242880 &&
         other->size == 5242880 && esp_ota_get_state_partition(self, &state) == ESP_OK &&
-        nvs_flash_init() == ESP_OK && mount_sd()) {
-        if (state == ESP_OTA_IMG_PENDING_VERIFY && mount_sd())
+        nvs_flash_init() == ESP_OK) {
+        if (state == ESP_OTA_IMG_PENDING_VERIFY)
             trial();
         else if (state == ESP_OTA_IMG_VALID)
             restore();

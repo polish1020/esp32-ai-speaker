@@ -61,6 +61,20 @@ class Rescue(unittest.TestCase):
             v.arm_rescue(self.app, self.stage)
         self.assertEqual(v.ops.release(), {})
 
+    def test_recovery_from_first_trial_requires_this_boot_rollback(self):
+        row = dict(self.original, attempt=v.FIRST_BRIDGE)
+        self.report(row)
+        with self.assertRaises(ValueError):
+            v.arm_rescue(self.app, self.stage)
+        self.report(dict(row, events=[[1000, "rollback"]]))
+        self.report(row)
+        with self.assertRaises(ValueError):
+            v.arm_rescue(self.app, v.FIRST_BRIDGE)
+        v.arm_rescue(self.app, self.stage)
+        self.assertEqual(self.report(row)["sha"], self.stage)
+        status = f"BOX-V2-OPS-1 rescue {self.stage} -5".encode()
+        self.assertEqual(json.loads(self.call(b"B", status)), {})
+
     def test_pair_transfer_and_withdraw(self):
         v.arm_rescue(self.app, self.stage)
         self.assertEqual(self.report(self.original)["sha"], self.stage)
@@ -74,6 +88,29 @@ class Rescue(unittest.TestCase):
         v.ops.admin("withdraw")
         self.assertEqual(json.loads(self.call(b"B", request+b"312")), {})
         self.assertIsNone(self.call(b"I", v.TO_SHA.encode()))
+
+    def test_expired_rescue_and_wrong_device_proof(self):
+        v.arm_rescue(self.app, self.stage)
+        request = f"BOX-V2-OPS-1 rescue {self.stage} 50".encode()
+        invalid = Peer(secrets.token_bytes(64), b"B", request)
+        v.transfer(invalid, self.key)
+        self.assertIsNone(invalid.output)
+        m = v.ops.release()
+        m["window"] = 1
+        v.ops.atomic(self.path / "release.json", json.dumps(m).encode())
+        self.assertEqual(self.report(self.original), {})
+        self.assertIsNone(self.call(b"I", self.stage.encode()))
+        self.assertIsNone(self.call(b"I", v.TO_SHA.encode()))
+        self.assertEqual(json.loads(self.call(b"B", request)), {})
+
+    def test_no_rescue_grant_during_ordinary_release(self):
+        v.ops.admin("publish", self.path / "app.bin")
+        self.assertEqual(self.report(self.original)["sha"], v.TO_SHA)
+        request = f"BOX-V2-OPS-1 rescue {self.stage} 0".encode()
+        self.assertEqual(json.loads(self.call(b"B", request)), {})
+        self.assertIsNone(self.call(b"I", self.stage.encode()))
+        with self.assertRaises(ValueError):
+            v.arm_rescue(self.app, self.stage)
 
     def test_ack_only_healthy_trial_or_recovery(self):
         v.arm_rescue(self.app, self.stage)

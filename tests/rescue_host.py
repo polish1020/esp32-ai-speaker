@@ -43,6 +43,8 @@ typedef struct {char project_name[32], version[32];} esp_app_desc_t;
 #define mount_sd() card
 #define esp_partition_read(p,i,b,n) (memcpy(b,slot+i,n),0)
 #define esp_tls_conn_destroy(t) ((void)0)
+static int sd_error;
+static void note(int code) {}
 static int valid,switched,written,opens,at,corrupt,break_at,stub;
 static bool can_rollback=true, online=true, card=true, withdrawn=false;
 static unsigned char slot[NEW_SIZE],original[OLD_SIZE],target[NEW_SIZE],buf[4096];
