@@ -94,13 +94,14 @@ static bool verify(const char *msg, const char *sig) {
 // Only a profile signed by the paired OTA key may select this transport.
 // A USB profile does not replace any of the original three pairings.
 #define VISIT_PORT 38443
+#define VOICE_VISIT_PORT 38444
 typedef struct {
     char ip[16], cert[896];
     uint32_t until;
 } visit_t;
-static visit_t visit;
+static visit_t visit, voice_visit;
 
-static bool parse_visit(cJSON *root, visit_t *v) {
+static bool parse_visit(cJSON *root, visit_t *v, bool voice) {
     const char *ip = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "visit"));
     const char *pem = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "cert"));
     const char *sig = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "sig"));
@@ -111,7 +112,8 @@ static bool parse_visit(cJSON *root, visit_t *v) {
         until->valuedouble <= 0 || until->valuedouble != until->valueint || !pub[0])
         return false;
     char msg[1024];
-    snprintf(msg, sizeof msg, "box-visit-v1 %s %d %d\n%s", ip, VISIT_PORT, until->valueint, pem);
+    snprintf(msg, sizeof msg, "%s %s %d %d\n%s", voice ? "box-voice-visit-v1" : "box-visit-v1",
+             ip, voice ? VOICE_VISIT_PORT : VISIT_PORT, until->valueint, pem);
     if (!verify(msg, sig))
         return false;
     strcpy(v->ip, ip);
@@ -125,30 +127,41 @@ bool ops_save_visit(const char *json) {
     cJSON *root = cJSON_ParseWithOpts(json, NULL, true);
     visit_t *v = calloc(1, sizeof(*v));
     time_t now = time(NULL);
-    bool valid = v && parse_visit(root, v) && now >= 1704067200 &&
+    bool voice = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "voice_visit"));
+    bool valid = v && parse_visit(root, v, voice) && now >= 1704067200 &&
                  v->until > now && v->until - now <= 48 * 3600;
     free(v);
     cJSON_Delete(root);
     nvs_handle_t h;
     if (!valid || nvs_open("ops", NVS_READWRITE, &h) != ESP_OK)
         return false;
-    bool ok = nvs_set_str(h, "visit", json) == ESP_OK && nvs_commit(h) == ESP_OK;
+    bool ok = nvs_set_str(h, voice ? "voice_visit" : "visit", json) == ESP_OK && nvs_commit(h) == ESP_OK;
     nvs_close(h);
     return ok;
 }
 
-static void load_visit(nvs_handle_t h) {
+static void load_visit(nvs_handle_t h, bool voice) {
+    const char *key = voice ? "voice_visit" : "visit";
     size_t len = 0;
-    if (nvs_get_str(h, "visit", NULL, &len) != ESP_OK || !len || len > 2304)
+    if (nvs_get_str(h, key, NULL, &len) != ESP_OK || !len || len > 2304)
         return;
     char *data = malloc(len);
-    if (data && nvs_get_str(h, "visit", data, &len) == ESP_OK) {
+    if (data && nvs_get_str(h, key, data, &len) == ESP_OK) {
         cJSON *root = cJSON_ParseWithOpts(data, NULL, true);
-        if (!parse_visit(root, &visit))
+        if (!parse_visit(root, voice ? &voice_visit : &visit, voice))
             ESP_LOGW("ops", "Rejected temporary management profile");
         cJSON_Delete(root);
     }
     free(data);
+}
+
+// A management-only signature never authorizes forwarding a voice credential.
+const char *ops_voice_visit(char *url, size_t size) {
+    time_t now = time(NULL);
+    if (now < 1704067200 || now >= voice_visit.until)
+        return NULL;
+    int n = snprintf(url, size, "wss://%s:%d/speaker/voice/v1", voice_visit.ip, VOICE_VISIT_PORT);
+    return n > 0 && n < size ? voice_visit.cert : NULL;
 }
 
 static bool direct(void) {
@@ -445,7 +458,8 @@ void ops_init(void) {
 
     if (nvs_open("ops", NVS_READONLY, &h) == ESP_OK) {
         size_t n = sizeof attempt;
-        load_visit(h);
+        load_visit(h, false);
+        load_visit(h, true);
         char v[32] = {0};
         size_t vn = sizeof v;
         if (nvs_get_str(h, "sha", attempt, &n) == ESP_OK &&

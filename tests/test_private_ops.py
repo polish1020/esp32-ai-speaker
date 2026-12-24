@@ -4,6 +4,7 @@ import hmac
 import json
 import secrets
 import struct
+import subprocess
 import tempfile
 import time
 import unittest
@@ -56,6 +57,47 @@ class PrivateOpsTest(unittest.TestCase):
         client = Peer(key or self.key, b"R", json.dumps(row).encode())
         visit.transfer(client, self.key)
         return json.loads(client.output) if client.output else None
+
+    def test_voice_destination_requires_separate_signature(self):
+        visit.ops.init()
+        pub = visit.ops.openssl("pkey", "-in", self.root / "sign.pem", "-pubout")
+        (self.root / "public.pem").write_bytes(pub)
+        cert = "test certificate\n"
+        expiry = int(time.time()) + 1800
+        (self.root / "server.crt").write_text(cert)
+        (self.root / "until").write_text(str(expiry))
+
+        def issue(command):
+            with patch.multiple(visit, HERE=self.root, KEYS=self.root), \
+                    patch("sys.argv", ["private_ops.py", command, "127.0.0.1"]), \
+                    patch("builtins.print") as output:
+                visit.main()
+                return json.loads(output.call_args.args[0])
+
+        def verifies(row, purpose, port):
+            sig = self.root / "test.sig"
+            sig.write_bytes(bytes.fromhex(row["sig"]))
+            packet = f"{purpose} {row['visit']} {port} {row['until']}\n{row['cert']}"
+            result = subprocess.run(
+                ["openssl", "dgst", "-sha256", "-verify", self.root / "public.pem",
+                 "-signature", sig], input=packet.encode(), capture_output=True
+            )
+            return result.returncode == 0
+
+        voice = issue("voice-profile")
+        mgmt = issue("profile")
+        self.assertTrue(voice["voice_visit"])
+        self.assertNotIn("voice_visit", mgmt)
+        self.assertTrue(verifies(voice, "box-voice-visit-v1", 38444))
+        self.assertTrue(verifies(mgmt, "box-visit-v1", 38443))
+        self.assertFalse(verifies(voice, "box-voice-visit-v1", 38443))
+        self.assertFalse(verifies(mgmt, "box-voice-visit-v1", 38444))
+        self.assertFalse(verifies(voice, "box-visit-v1", 38443))
+        self.assertFalse(verifies(dict(voice, until=expiry + 1), "box-voice-visit-v1", 38444))
+        for until in (0, int(time.time()) + 49 * 3600):
+            (self.root / "until").write_text(str(until))
+            with self.assertRaises(ValueError):
+                issue("voice-profile")
 
     def test_auth_and_redaction(self):
         self.assertIsNone(self.report(sample(), b"invalid"))

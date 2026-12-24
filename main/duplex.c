@@ -1,6 +1,7 @@
 // Volcengine Seeduplex Realtime protocol. Each worker owns one WebSocket at a time.
 #include "voice.h"
 #include "local.h"
+#include "ops.h"
 #include "nvs.h"
 #include "esp_crt_bundle.h"
 #include "esp_websocket_client.h"
@@ -165,10 +166,14 @@ static void run_session(uint32_t epoch) {
     if (live != epoch)
         return;
     failure_reason = agent ? "请检查小豆连接和配对" : "请检查豆包连接和密钥";
+    char url[64];
+    const char *pinned = agent ? ops_voice_visit(url, sizeof url) : NULL;
+    const char *voice_url = pinned ? url : agent_url;
     esp_websocket_client_config_t cfg = {
-        .uri = agent ? agent_url : "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue",
+        .uri = agent ? voice_url : "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue",
         .headers = agent ? agent_header : header,
-        .crt_bundle_attach = esp_crt_bundle_attach,
+        .cert_pem = pinned,
+        .crt_bundle_attach = pinned ? NULL : esp_crt_bundle_attach,
         .disable_auto_reconnect = true,
         .buffer_size = 4096,
         .task_stack = 10240,

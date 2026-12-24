@@ -21,6 +21,7 @@ KEYS = ops.CONFIG
 ops.CONFIG = HERE / "release"
 ops.DATA = Path("/var/lib/box-visit")
 PORT = 38443
+VOICE_PORT = 38444
 
 
 def exact(conn, n):
@@ -102,14 +103,20 @@ def serve():
                 print(type(exc).__name__, flush=True)
 
 
-def profile():
+def profile(voice=False):
     import ipaddress
     ip = str(ipaddress.IPv4Address(sys.argv[2]))
     expiry = int((HERE / "until").read_text())
     cert = (HERE / "server.crt").read_text()
-    text = f"box-visit-v1 {ip} {PORT} {expiry}\n{cert}"
+    if not time.time() < expiry <= time.time() + 48 * 3600:
+        raise ValueError("Invalid profile lifetime")
+    purpose, port = ("box-voice-visit-v1", VOICE_PORT) if voice else ("box-visit-v1", PORT)
+    text = f"{purpose} {ip} {port} {expiry}\n{cert}"
     sig = ops.openssl("dgst", "-sha256", "-sign", KEYS / "sign.pem", data=text.encode())
-    print(json.dumps(dict(visit=ip, until=expiry, cert=cert, sig=sig.hex())))
+    payload = dict(visit=ip, until=expiry, cert=cert, sig=sig.hex())
+    if voice:
+        payload["voice_visit"] = True
+    print(json.dumps(payload))
 
 
 def main():
@@ -124,8 +131,8 @@ def main():
             stop["epoch"] = row["diag"]["epoch"]
         ops.atomic(ops.CONFIG / "stop.json", json.dumps(stop).encode())
         print("Queued for this boot")
-    elif len(sys.argv) == 3 and sys.argv[1] == "profile":
-        profile()
+    elif len(sys.argv) == 3 and sys.argv[1] in ("profile", "voice-profile"):
+        profile(voice=sys.argv[1] == "voice-profile")
     elif sys.argv[1:2] in (["logs"], ["status"], ["publish"], ["confirm"], ["withdraw"]):
         ops.main()
     else:
