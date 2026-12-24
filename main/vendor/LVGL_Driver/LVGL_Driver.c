@@ -76,7 +76,7 @@ static void sample_touch(void *arg)
 {
     lv_indev_data_t previous = {0};
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(16));
+        vTaskDelay(pdMS_TO_TICKS(10));
         ++touch_polls;
         if (esp_lcd_touch_read_data(tp) != ESP_OK) {
             ++touch_errors;
@@ -179,7 +179,7 @@ void LVGL_Init(void)
     indev_drv.read_cb = example_touchpad_read;
     indev_drv.user_data = tp;
     lv_indev_t *input = lv_indev_drv_register(&indev_drv);
-    lv_timer_set_period(input->driver->read_timer, 15);
+    lv_timer_set_period(input->driver->read_timer, 8);
 
     /********************* LVGL *********************/
     ESP_LOGI(TAG_LVGL, "Install LVGL tick timer");

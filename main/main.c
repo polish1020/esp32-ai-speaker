@@ -379,6 +379,11 @@ void app_main(void) {
         }
         dial_meter(mic_peak, ref_peak);
         lv_timer_handler();
-        vTaskDelay(pdMS_TO_TICKS(10));
+        // Input callbacks can queue commands during LVGL dispatch. Wake on the
+        // first event, including a keyword or a new caption. Do not spin on bursts.
+        if (!dial_needs_update() && !uxQueueMessagesWaiting(events))
+            xQueuePeek(events, &event, pdMS_TO_TICKS(5));
+        else
+            vTaskDelay(1);
     }
 }

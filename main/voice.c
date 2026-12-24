@@ -74,6 +74,7 @@ bool voice_start(uint32_t epoch, provider_t provider, bool keyword) {
     keyword_epoch = keyword ? epoch : 0;
     active_provider = provider;
     live = epoch;
+    duplex_notify();
     return true;
 }
 

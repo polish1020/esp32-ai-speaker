@@ -9,6 +9,7 @@ typedef struct {
 extern QueueHandle_t upstream;
 extern atomic_uint live, keyword_epoch;
 void duplex_init(void);
+void duplex_notify(void);
 extern atomic_int active_provider;
 bool play_delta(uint32_t epoch, const char *base64);
 void cut_audio(void);

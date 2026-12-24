@@ -1,5 +1,7 @@
 // Volcengine Seeduplex Realtime protocol. Each worker owns one WebSocket at a time.
 #include "voice.h"
+#include "uplink.h"
+#include "freertos/semphr.h"
 #include "local.h"
 #include "ops.h"
 #include "nvs.h"
@@ -22,6 +24,8 @@ static const char open_session[] =
 static char header[224], agent_header[128], agent_url[180];
 static const char *failure_reason;
 static atomic_bool joined, failed;
+static SemaphoreHandle_t wake_worker;
+void duplex_notify(void) { xSemaphoreGive(wake_worker); }
 static char *wire;
 static size_t used;
 static char caption[128], current_id[128], skipped[128];
@@ -241,7 +245,7 @@ static void run_session(uint32_t epoch) {
         }
         vTaskDelay(pdMS_TO_TICKS(10));
     }
-    int64_t next = 0;
+    uplink_pacer_t pace = {0};
     while (live == epoch && !failed && joined) {
         pcm_frame_t frame;
         if (!xQueueReceive(upstream, &frame, pdMS_TO_TICKS(50)) || frame.epoch != epoch)
@@ -253,14 +257,22 @@ static void run_session(uint32_t epoch) {
             break;
         encoded[len] = 0;
         snprintf(msg, sizeof msg, "{\"type\":\"input_audio_buffer.append\",\"audio\":\"%s\"}", encoded);
-        int64_t wait = next - now_ms();
+        int64_t wait = pace.next - now_ms();
         if (wait > 0)
             vTaskDelay(pdMS_TO_TICKS(wait));
+        int64_t started = now_ms();
         if (live != epoch || !send_text(ws, msg))
             break;
-        next += uxQueueMessagesWaiting(upstream) > 3 ? 16 : 20;
-        if (next < now_ms())
-            next = now_ms() + (uxQueueMessagesWaiting(upstream) > 3 ? 16 : 20);
+        unsigned queued = uxQueueMessagesWaiting(upstream);
+        if (agent)
+            uplink_sent(&pace, started, queued);
+        else {
+            // Keep the direct Seeduplex pacing contract.
+            int gap = queued > 3 ? 16 : 20;
+            pace.next += gap;
+            if (pace.next < now_ms())
+                pace.next = now_ms() + gap;
+        }
     }
     if (esp_websocket_client_is_connected(ws)) {
         send_text(ws, "{\"type\":\"session.close\"}");
@@ -274,7 +286,7 @@ static void worker(void *arg) {
     for (;;) {
         uint32_t epoch = live;
         if (!epoch) {
-            vTaskDelay(pdMS_TO_TICKS(25));
+            xSemaphoreTake(wake_worker, portMAX_DELAY);
             continue;
         }
         if (active_provider == LOCAL)
@@ -307,7 +319,8 @@ void duplex_init(void) {
     local_init(h);
     nvs_close(h);
     wire = heap_caps_malloc(MAX_MESSAGE, MALLOC_CAP_SPIRAM);
-    if (!wire || xTaskCreate(worker, "duplex", 8192, NULL, 5, NULL) != pdPASS) {
+    wake_worker = xSemaphoreCreateBinary();
+    if (!wake_worker || !wire || xTaskCreate(worker, "duplex", 8192, NULL, 5, NULL) != pdPASS) {
         free(wire);
         wire = NULL;
         header[0] = agent_header[0] = 0;

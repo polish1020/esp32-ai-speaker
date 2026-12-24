@@ -37,3 +37,7 @@ CONFIG_FATFS_USE_LABEL=y
 # WebSocket callbacks must never access NVS/flash or enter sleep on a PSRAM stack.
 CONFIG_ESP_WS_CLIENT_TASK_STACK_IN_EXT_RAM=y
 CONFIG_ESP_WS_CLIENT_BUFFERS_IN_EXT_RAM=y
+
+# Leave CPU0 to Wi-Fi and audio feed. Keep the UI below the AFE consumer on CPU1.
+CONFIG_ESP_MAIN_TASK_AFFINITY_CPU1=y
+CONFIG_LV_DISP_DEF_REFR_PERIOD=16

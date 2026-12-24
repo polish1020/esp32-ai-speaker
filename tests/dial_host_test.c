@@ -2,19 +2,25 @@
 // Use a built-in font to avoid linking ESP-IDF's embedded font binary.
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #include "lvgl.h"
 #include "dial.h"
 
 static int x, y, presses, value = 35;
 static unsigned pixels;
 static bool pressed;
+static lv_color_t panel[360][360], checkpoint[360][360];
 static void read_touch(lv_indev_drv_t *drv, lv_indev_data_t *data) {
     (void)drv;
     data->point = (lv_point_t){x, y};
     data->state = pressed ? LV_INDEV_STATE_PR : LV_INDEV_STATE_REL;
 }
 static void flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *buf) {
-    (void)buf;
+    int w = lv_area_get_width(area);
+    for (int row = area->y1; row <= area->y2; ++row) {
+        memcpy(&panel[row][area->x1], buf, w * sizeof(*buf));
+        buf += w;
+    }
     pixels += lv_area_get_size(area);
     lv_disp_flush_ready(drv);
 }
@@ -73,5 +79,31 @@ int main(void) {
     assert(value == 40);
 #else
     assert(value == 50 && pixels > 0 && pixels < 360 * 360);
+#endif
+#ifndef CHECK_OLD_ABSOLUTE
+    tap(180, 305);
+    assert(!dial_settings());
+    state.phase = LISTENING;
+    dial_update(&state, &clock, true, value, 65);
+    advance();
+    for (int i = 0; i < 24; ++i) {
+        state.phase = i % 3 == 0 ? SPEAKING : LISTENING;
+        state.working = i % 3 == 2;
+        pixels = 0;
+        lv_tick_inc(100);
+        dial_update(&state, &clock, true, value, 65);
+        dial_meter(3300, 500);
+        advance();
+        if (!i)
+            printf("active transition pixels=%u\n", pixels);
+#ifndef CHECK_FULL_REFRESH
+        assert(pixels && pixels < 360*360/2);
+#endif
+        // Compare the actual partial repaint with an independent full redraw.
+        memcpy(checkpoint, panel, sizeof panel);
+        lv_obj_invalidate(lv_scr_act());
+        advance();
+        assert(!memcmp(checkpoint, panel, sizeof panel));
+    }
 #endif
 }

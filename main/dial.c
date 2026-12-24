@@ -213,10 +213,26 @@ void dial_message(const char *text) {
     strcpy(words, text);
 }
 
+// The active view only animates the bean/rings and the waveform. The
+// largest ring has radius 80 and the tallest bar is 33 pixels high.
+static void redraw_meter(void) {
+    const lv_area_t rings = {96, 16, 264, 184}, bars = {104, 202, 256, 242};
+    lv_obj_invalidate_area(screen, &rings);
+    lv_obj_invalidate_area(screen, &bars);
+}
+
 void dial_update(const session_t *s, const struct tm *local, bool connected, int vol, int brightness) {
     char buf[96];
     menu_changed = false;
-    bool redraw = phase != s->phase || busy != s->working || online != connected;
+    bool redraw = (phase == IDLE) != (s->phase == IDLE);
+    if (!redraw && !open) {
+        if (phase != IDLE && (phase != s->phase || busy != s->working))
+            redraw_meter();
+        if (phase == IDLE && online != connected) {
+            const lv_area_t face = {144, 49, 216, 120};
+            lv_obj_invalidate_area(screen, &face);
+        }
+    }
     if (open && !redraw) {
         for (int i = 0; i < 2; i++) {
             if (i ? light == brightness : volume == vol)
@@ -279,8 +295,7 @@ void dial_meter(int mic, int reference) {
     int strength = phase == SPEAKING ? reference*8 : busy ? 0 : mic;
     int next = strength > 3200 ? 20 : strength/160;
     level = next > level ? next : level*3/4;
-    lv_area_t a = {95, 14, 265, 239};
-    lv_obj_invalidate_area(screen, &a);
+    redraw_meter();
 }
 
 bool dial_settings(void) { return open; }
