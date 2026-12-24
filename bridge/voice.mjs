@@ -206,13 +206,15 @@ function speechWords(text) {
     .replace(/[^\p{L}\p{N}]/gu, '')
 }
 
-function playbackMatch(spoken, words) {
+function playbackMatch(spoken, words, provisional = false) {
   if (spoken.includes(words)) return true
   if (words.length < 4 || words.length > spoken.length) return false
-  // Require an identical ending so a new instruction after an echo survives.
+  // Finals need an identical ending. A partial can still be revising
+  // its last syllable, but allow only one changed character in that case.
   const suffix = words.slice(-2)
+  const limit = provisional ? 1 : Math.floor(words.length / 4)
   for (let i = 0; i <= spoken.length - words.length; i++) {
-    if (!spoken.startsWith(suffix, i + words.length - 2)) continue
+    if (!provisional && !spoken.startsWith(suffix, i + words.length - 2)) continue
     let errors = 0
     for (let j = 0; j < words.length; j++) {
       if (spoken[i+j] === words[j]) continue
@@ -221,9 +223,9 @@ function playbackMatch(spoken, words) {
         errors = words.length
         break
       }
-      if (++errors * 4 > words.length) break
+      if (++errors > limit) break
     }
-    if (errors * 4 <= words.length) return true
+    if (errors <= limit) return true
   }
   return false
 }
@@ -299,10 +301,11 @@ export function boxEcho(accept) {
           if (final) filtered++
           return
         }
-        // A single unstable prefix can cancel the entire reply. Wait for the
-        // next revision or final only while the BOX reports physical playback.
-        if (first && !final && incoming <= referenceUntil && referenceUntil > 0 &&
-            words.length <= 2 && !/^(停|别|不|等|打住|再见)/u.test(words)) {
+        // Don't commit an unstable ending to "held": a changed final must
+        // still be evaluated with the strict ending rule above.
+        if (!final && incoming <= referenceUntil && referenceUntil > 0 &&
+            !/停|别|不|等|打住|再见/u.test(words) &&
+            ((first && words.length <= 2) || (!late && playbackMatch(spoken, words, true)))) {
           deferred++
           return
         }

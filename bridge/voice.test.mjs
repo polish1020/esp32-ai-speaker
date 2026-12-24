@@ -355,6 +355,29 @@ test('BOX rechecks a tentative syllable before cutting off playback or repeating
   assert.deepEqual(accepted, [['9。',true,true]])
 })
 
+test('BOX keeps a revised story name provisional until its ending stabilizes', () => {
+  for (const [next, drop] of [
+    ['小松鼠的森林探险，小松鼠阿力有一只漂。', true],
+    ['小松鼠的森林探险，小松鼠阿力是谁？', false],
+    ['小松鼠的森林探险，小松鼠阿力', false],
+    ['别讲了', false]
+  ]) {
+    const events = []
+    const echo = boxEcho((...args) => events.push(args))
+    echo.sent('response.output_text.delta', {response_id:'s', delta:'小松鼠的森林探险 小松鼠阿栗有一只漂亮的木盒子'})
+    echo.sent('response.output_audio.delta', {response_id:'s', delta:Buffer.alloc(48000 * 5).toString('base64')})
+    for (let i=0; i<170; i++) echo.input(Buffer.alloc(640), true)
+    echo.heard('小松鼠的森林探险', false, true, 1800, 320)
+    echo.heard('小松鼠的森林探险小松鼠阿力', false, false, 2400, 320)
+    echo.heard('小松鼠的森林探险小松鼠阿力有', false, false, 2600, 320)
+    assert.deepEqual(events, [])
+    assert.equal(echo.deferred, 2)
+    echo.heard(next, true, false, 3300, 320)
+    assert.deepEqual(events, drop ? [] : [[next,true,true]])
+    assert.equal(echo.filtered, Number(drop))
+  }
+})
+
 test('BOX releases short corrections and stop commands during live speaker output', () => {
   for (const [partial, final, immediate] of [
     ['十','十八',false], ['停','停一下',true], ['别讲','别讲了',true], ['改成八','改成八。',true]
