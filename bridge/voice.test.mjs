@@ -5,7 +5,7 @@ import { gzipSync, gunzipSync } from 'node:zlib'
 import { setImmediate as turn } from 'node:timers/promises'
 import { WebSocket } from 'ws'
 import { chunks, decode, transcripts, packet, voices } from './voice-volc.mjs'
-import { conversation, gateway, route } from './voice.mjs'
+import { boxEcho, conversation, gateway, route } from './voice.mjs'
 
 test('Volcengine packets, errors and partial/final utterances', () => {
   const first = packet(1)
@@ -25,7 +25,7 @@ test('Volcengine packets, errors and partial/final utterances', () => {
   const final={...item,definite:true}
   push({utterances:[final]})
   push({utterances:[final,{...final,end_time:2000}]})
-  assert.deepEqual(heard,[['讲个故事',false,true],['讲个故事',true,false],['讲个故事',true,true]])
+  assert.deepEqual(heard,[['讲个故事',false,true,400],['讲个故事',true,false,400],['讲个故事',true,true,2000]])
 })
 
 test('TTS fragmented payload, terminal status and denial', async () => {
@@ -256,3 +256,93 @@ for (const [wake, follow, expected] of [[true, false, ['小豆']], [true, true, 
     assert.deepEqual(seen,expected)
   })
 }
+
+test('BOX holds playback only during its acoustic window and releases real interruptions', () => {
+  const events = []
+  const echo = boxEcho((...args) => events.push(args))
+  const say = (id, text) => {
+    echo.sent('response.output_text.delta', {response_id:id, delta:text})
+    echo.sent('response.output_audio.delta', {response_id:id, delta:Buffer.alloc(3840).toString('base64')})
+  }
+  for (let i = 0; i < 10; i++) echo.input()
+  say('a','两个苹果，三颗糖。')
+  echo.heard('两个',false,true,250)
+  echo.heard('两个平果，三颗糖。',true,false,420)
+  echo.heard('三颗糖',false,true,430)
+  echo.heard('三颗糖够吗',false,false,480)
+  echo.heard('三颗糖够吗？',true,false,600)
+  echo.heard('停一下',true,true,620)
+  echo.heard('两个苹果',true,true,950)
+  assert.deepEqual(events, [
+    ['三颗糖够吗',false,true],['三颗糖够吗？',true,false],
+    ['停一下',true,true],['两个苹果',true,true]
+  ])
+  for (let i = 0; i < 50; i++) echo.input()
+  say('b','答案是 7。')
+  for (let i = 0; i < 80; i++) echo.input()
+  echo.heard('七',true,true,1380)
+  echo.heard('再见',true,true,1440)
+  assert.equal(echo.filtered, 2)
+  assert.deepEqual(events.slice(4), [['再见',true,true]])
+})
+
+test('BOX WebSocket protocol filters self-talk before invoking DSH, then accepts a new turn', {timeout:4000}, async t => {
+  const token = 'd'.repeat(64), questions = []
+  let receive
+  const app = gateway({
+    token, key:'test',
+    asr(key, heard, ready) {
+      receive = heard
+      queueMicrotask(ready)
+      return {feed(){},close(){}}
+    },
+    async *tts() { yield Buffer.alloc(3840) },
+    dsh(path,q,cb) {
+      questions.push(q)
+      queueMicrotask(() => cb({answer:'蓝色。'}))
+      return {close(){}}
+    }
+  })
+  app.listen(0,'127.0.0.1')
+  await once(app,'listening')
+  t.after(() => app.close())
+  const client = new WebSocket('ws://127.0.0.1:'+app.address().port+route,
+    {headers:{Authorization:'Bearer '+token}})
+  t.after(() => client.terminate())
+  await once(client,'open')
+  client.send(JSON.stringify({type:'session.create'}))
+  await once(client,'message')
+  const done = new Promise(resolve => client.on('message', raw => {
+    if (JSON.parse(raw).type === 'response.output_audio.done') resolve()
+  }))
+  receive('天空什么颜色',true,true,0)
+  await done
+  receive('蓝色',true,true,300)
+  receive('继续',true,true,420)
+  assert.deepEqual(questions, ['天空什么颜色','继续'])
+})
+
+test('BOX retains only a matching partial across the ASR end-of-utterance delay', () => {
+  const accepted = []
+  const echo = boxEcho((...args) => accepted.push(args))
+  for (let i = 0; i < 50; i++) echo.input()
+  echo.sent('response.output_text.delta', {response_id:'r', delta:'我在呢，今天想聊点什么？'})
+  echo.sent('response.output_audio.delta', {response_id:'r', delta:Buffer.alloc(2215 * 48).toString('base64')})
+  echo.heard('我在呢',false,true,1702)
+  echo.heard('我在呢，今天想聊点什么？',true,false,3772)
+  assert.equal(echo.filtered, 1)
+  echo.heard('我在呢',false,true,5602)
+  echo.heard('我在呢，今天想聊点什么？',true,false,8022)
+  assert.deepEqual(accepted, [['我在呢',false,true],['我在呢，今天想聊点什么？',true,false]])
+})
+
+test('a late final containing a new request is still a genuine interruption', () => {
+  const accepted = []
+  const echo = boxEcho((...args) => accepted.push(args))
+  echo.sent('response.output_text.delta', {response_id:'r', delta:'讲个故事'})
+  echo.sent('response.output_audio.delta', {response_id:'r', delta:Buffer.alloc(48000).toString('base64')})
+  echo.heard('讲个故事',false,true,900)
+  echo.heard('讲个故事，等一下',true,false,1770)
+  assert.deepEqual(accepted, [['讲个故事，等一下',true,true]])
+  assert.equal(echo.filtered, 0)
+})

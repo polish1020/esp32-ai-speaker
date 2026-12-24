@@ -158,6 +158,76 @@ export function conversation({ send, ask, speak, fail }) {
   }
 }
 
+// Compare the BOX transcript with the audio actually sent, on the ASR sample
+// clock. A delayed final may arrive after playback has already finished.
+function speechWords(text) {
+  return text.toLowerCase().replace(/[0-9]/g, n => '零一二三四五六七八九'[n])
+    .replace(/[^\p{L}\p{N}]/gu, '')
+}
+
+function playbackMatch(spoken, words) {
+  if (spoken.includes(words)) return true
+  if (words.length < 4 || words.length > spoken.length) return false
+  // Require an identical ending so a new instruction after an echo survives.
+  const suffix = words.slice(-2)
+  for (let i = 0; i <= spoken.length - words.length; i++) {
+    if (!spoken.startsWith(suffix, i + words.length - 2)) continue
+    let errors = 0
+    for (let j = 0; j < words.length; j++) {
+      if (spoken[i+j] !== words[j] && ++errors * 4 > words.length) break
+    }
+    if (errors * 4 <= words.length) return true
+  }
+  return false
+}
+
+export function boxEcho(accept) {
+  let incoming = 0, start = Infinity, end = 0, filtered = 0
+  let spoken = '', pending = '', response, forwarding = false, held = false
+  return {
+    get filtered() { return filtered },
+    input() { incoming += 20 },
+    sent(type, data) {
+      if (type === 'response.output_text.delta') pending = data.delta
+      if (type !== 'response.output_audio.delta') return
+      if (response !== data.response_id) {
+        response = data.response_id
+        held = false
+        start = end = incoming
+        spoken = ''
+      }
+      if (pending) {
+        spoken = (spoken + speechWords(pending)).slice(-256)
+        pending = ''
+      }
+      // Downstream is mono 24 kHz s16, paced by conversation.say.
+      const b64 = data.delta
+      const bytes = b64.length * 3 / 4 - (b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0)
+      end = Math.max(end, incoming) + bytes / 48
+    },
+    heard(text, final, first, endMs) {
+      if (first) {
+        forwarding = false
+        held = false
+      }
+      // ASR includes trailing silence in the final timestamp. Only extend
+      // an already matched utterance, never the window for a new one.
+      if (!forwarding && spoken && endMs >= start && (held || endMs <= end + 450)) {
+        const words = speechWords(text)
+        if (words && playbackMatch(spoken, words)) {
+          held = !final
+          if (final) filtered++
+          return
+        }
+      }
+      held = false
+      // The first non-echo partial must interrupt even if its prefix was held.
+      accept(text, final, !forwarding)
+      forwarding = !final
+    }
+  }
+}
+
 export function gateway({ token, key, path = '/run/box-voice.sock', asr = recognition,
                           tts, dsh = harness, authorizeLab }) {
   if (!/^[0-9a-f]{64}$/.test(token) || !key) throw new Error('Voice configuration missing')
@@ -194,12 +264,14 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
       if (ended || ws.readyState !== WebSocket.OPEN) return
       if (ws.bufferedAmount > 128000) return ws.terminate()
       ws.send(JSON.stringify({ type, ...data }))
+      echo?.sent(type, data)
     }
     function close() {
       if (ended) return
       ended = true
       clearTimeout(greeting); clearTimeout(setup); clearTimeout(life); clearInterval(watchdog)
       if (active === ws) active = undefined
+      if (echo?.filtered) console.log('BOX echo candidates filtered:', echo.filtered)
       source?.close(); chat.close(); link?.close()
     }
     function fail(error) {
@@ -219,6 +291,7 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
       speak: (text, signal) => tts ? tts(key, text, signal, voice) : link.speak(text, signal, voice)
     })
     const controls = lab && labControls(chat, send)
+    const echo = lab ? null : boxEcho(chat.heard)
     ws.on('close', close).on('error', close)
     ws.on('message', (bytes, binary) => {
       if (ended) return
@@ -232,7 +305,7 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
           link?.warm().catch(()=>{})
           const heard = controls ? controls.heard : (...args) => {
             clearTimeout(greeting)
-            chat.heard(...args)
+            echo.heard(...args)
           }
           source = asr(key, heard, () => {
             if (!lab && m.wake === true && !ended)
@@ -250,6 +323,7 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
         credits = Math.min(100, credits + (now - last) / 18) - 1
         last = now
         if (pcm.length !== 640 || credits < 0) throw new Error('RATE')
+        echo?.input()
         source.feed(pcm)
       } catch (e) { fail(e) }
     })
