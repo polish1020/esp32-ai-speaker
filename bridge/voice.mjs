@@ -174,7 +174,13 @@ function playbackMatch(spoken, words) {
     if (!spoken.startsWith(suffix, i + words.length - 2)) continue
     let errors = 0
     for (let j = 0; j < words.length; j++) {
-      if (spoken[i+j] !== words[j] && ++errors * 4 > words.length) break
+      if (spoken[i+j] === words[j]) continue
+      // Do not discard a changed instruction such as 再讲 → 别讲.
+      if (/[不别没勿]/u.test(spoken[i+j]) || /[不别没勿]/u.test(words[j])) {
+        errors = words.length
+        break
+      }
+      if (++errors * 4 > words.length) break
     }
     if (errors * 4 <= words.length) return true
   }
@@ -183,7 +189,7 @@ function playbackMatch(spoken, words) {
 
 export function boxEcho(accept) {
   let incoming = 0, start = Infinity, end = 0, filtered = 0
-  let spoken = '', pending = '', response, forwarding = false, held = false
+  let spoken = '', pending = '', response, forwarding = false, held = ''
   return {
     get filtered() { return filtered },
     input() { incoming += 20 },
@@ -192,7 +198,7 @@ export function boxEcho(accept) {
       if (type !== 'response.output_audio.delta') return
       if (response !== data.response_id) {
         response = data.response_id
-        held = false
+        held = ''
         start = end = incoming
         spoken = ''
       }
@@ -208,19 +214,21 @@ export function boxEcho(accept) {
     heard(text, final, first, endMs) {
       if (first) {
         forwarding = false
-        held = false
+        held = ''
       }
-      // ASR includes trailing silence in the final timestamp. Only extend
-      // an already matched utterance, never the window for a new one.
-      if (!forwarding && spoken && endMs >= start && (held || endMs <= end + 450)) {
+      // A delayed ASR final can include trailing silence. Beyond the echo
+      // window keep exact playback and an unchanged held hypothesis only.
+      // A new one-character substitution can reverse a user's instruction.
+      const late = endMs > end + 450
+      if (!forwarding && spoken && endMs >= start && (held || !late)) {
         const words = speechWords(text)
-        if (words && playbackMatch(spoken, words)) {
-          held = !final
+        if (words && (late ? words === held || spoken.includes(words) : playbackMatch(spoken, words))) {
+          held = final ? '' : words
           if (final) filtered++
           return
         }
       }
-      held = false
+      held = ''
       // The first non-echo partial must interrupt even if its prefix was held.
       accept(text, final, !forwarding)
       forwarding = !final

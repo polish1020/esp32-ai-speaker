@@ -346,3 +346,114 @@ test('a late final containing a new request is still a genuine interruption', ()
   assert.deepEqual(accepted, [['讲个故事，等一下',true,true]])
   assert.equal(echo.filtered, 0)
 })
+
+test('BOX tail replay: a held farewell prefix cannot swallow the next question or reuse its exit', async () => {
+  const requests = [], events = []
+  const chat = conversation({
+    send(type, data) {
+      echo.sent(type, data)
+      events.push({ type, ...data })
+    },
+    ask(q, reply) {
+      requests.push(q)
+      queueMicrotask(() => reply({answer:q === '再见' ? '再见，晚安。' : '好的。'}))
+      return { close() {} }
+    },
+    // 160 ms of zero bytes as a timing fixture. No TTS, network or microphone.
+    async *speak() { yield Buffer.alloc(160 * 48) },
+    fail:assert.fail
+  })
+  const echo = boxEcho(chat.heard)
+  const push = transcripts(echo.heard)
+  const heard = (text, end_time, definite) => push({utterances:[{ text, end_time, definite }]})
+  const done = () => events.filter(e => e.type === 'response.output_audio.done')
+  for (let i=0;i<50;i++) echo.input()
+  heard('再见', 980, true)
+  await turn()
+  assert.equal(done()[0].end_session, true)
+  // First PCM at t=1000. The observed ASR notification was 121 + 802 ms
+  // later. Feed the ASR clock separately from transcript end timestamps.
+  const startCount = () => events.filter(e => e.type.endsWith('transcription.started')).length
+  for (let i=0;i<46;i++) echo.input()
+  heard('再见', 1150, false)
+  assert.equal(startCount(), 1)
+  heard('再见是什么意思', 1690, false)
+  assert.equal(startCount(), 2)
+  heard('再见是什么意思？', 1820, true)
+  heard('再见是什么意思？', 1820, true)
+  await turn()
+  assert.equal(echo.filtered, 0)
+  assert.deepEqual(requests, ['再见','再见是什么意思？'])
+  assert.deepEqual(done().map(e => e.end_session), [true, false])
+  assert.notEqual(done()[0].response_id, done()[1].response_id)
+  // The old marker does not prevent a later, deliberate farewell.
+  for (let i=0;i<70;i++) echo.input()
+  heard('再见', 3200, true)
+  await turn()
+  assert.deepEqual(done().map(e => e.end_session), [true, false, true])
+  chat.close()
+})
+
+test('BOX late final cannot introduce a new fuzzy match after a shared prefix', () => {
+  for (const [partial, final, expected] of [
+    ['明天', '明天再讲故事', []],
+    ['明天', '明天要讲故事', [['明天要讲故事', true, true]]],
+    ['两个平果呀', '两个平果呀。', []],
+  ]) {
+    const accepted = []
+    const echo = boxEcho((...args) => accepted.push(args))
+    echo.sent('response.output_text.delta', {response_id:'r', delta:'两个苹果呀。明天再讲故事。再见！'})
+    echo.sent('response.output_audio.delta', {response_id:'r', delta:Buffer.alloc(48000).toString('base64')})
+    echo.heard(partial, false, true, 960)
+    echo.heard(final, true, false, 1558)
+    assert.deepEqual(accepted, expected)
+    assert.equal(echo.filtered, expected.length ? 0 : 1)
+  }
+})
+
+test('BOX does not treat a changed negation as a playback typo, including at the 450 ms boundary', () => {
+  for (const offset of [0, 449, 450, 451, 557, 558]) {
+    const accepted = []
+    const echo = boxEcho((...args) => accepted.push(args))
+    echo.sent('response.output_text.delta', {response_id:'r', delta:'明天再讲故事。再见！'})
+    echo.sent('response.output_audio.delta', {response_id:'r', delta:Buffer.alloc(48000).toString('base64')})
+    echo.heard('明天', false, true, 960)
+    echo.heard('明天别讲故事', true, false, 1000 + offset)
+    assert.deepEqual(accepted, [['明天别讲故事', true, true]])
+    assert.equal(echo.filtered, 0)
+  }
+})
+
+test('offline BOX greeting, five questions and goodbye produce seven replies despite delayed echoes', async () => {
+  const calls = [], endings = []
+  const chat = conversation({
+    send(type, data) {
+      echo.sent(type, data)
+      if (type === 'response.output_audio.done') endings.push(data.end_session)
+    },
+    ask(q, reply) {
+      calls.push(q)
+      queueMicrotask(() => reply({answer:'收到，下一轮。'}))
+      return { close() {} }
+    },
+    async *speak() { yield Buffer.alloc(80 * 48) },
+    fail:assert.fail
+  })
+  const echo = boxEcho(chat.heard)
+  const push = transcripts(echo.heard)
+  const heard = (text, end_time, definite) => push({utterances:[{ text, end_time, definite }]})
+  const questions = ['小豆','第一问','第二问','第三问','结束对话','第五问','再见']
+  for (const [i, question] of questions.entries()) {
+    for (let n=0;n<50;n++) echo.input()
+    const start = (i + 1) * 1000
+    heard(question, start - 20, true)
+    await turn()
+    heard('收到', start + 60, false)
+    heard('收到，下一轮。', start + 80 + 557 + i % 2, true)
+    await turn()
+  }
+  assert.deepEqual(calls, questions)
+  assert.equal(echo.filtered, 7)
+  assert.deepEqual(endings, [false, false, false, false, false, false, true])
+  chat.close()
+})
