@@ -18,6 +18,22 @@ class BoxTrial(unittest.TestCase):
                         provider="local", diag=dict(sd=1, touch_errors=0, dac_errors=0, cpu0=50, epoch=0))
         self.args = ("old", self.target, "ota_0", "0.4.30")
 
+    def test_recover_progress_after_monitor_restart(self):
+        release = dict(size=1000, expires=86400+100)
+        old = dict(self.row, attempt="old", pending=False, uptime=50, diag=dict(cached=100))
+        def report(t, ms, **changes):
+            return (t, t, dict(old, events=[[ms, "download_failed"]], **changes))
+        rows = [report(98, 49000), report(105, 1000), report(120, 45000),
+                report(121, 45000), report(125, 48000, diag=dict(cached=300))]
+        resumed = trial.DownloadProgress(release, "old")
+        resumed.observe(rows)
+        self.assertEqual(resumed.failures, {45000, 48000})
+        self.assertEqual(resumed.cached, 300)
+        resumed.observe([report(130, 49000, attempt="other")])
+        self.assertEqual(resumed.failures, {45000, 48000})
+        resumed.observe([report(140, 40000, boot="next")])
+        self.assertEqual(resumed.failures, {40000})
+
     def test_conditions(self):
         def decision(age=1, approved=None, **updates):
             return trial.decide(dict(self.row, **updates), age, *self.args, approved)
@@ -36,7 +52,7 @@ class BoxTrial(unittest.TestCase):
             v.HERE = v.ops.CONFIG = Path(d)
             (Path(d) / "app.bin").write_bytes(self.image)
             (Path(d) / "until").write_text(str(int(time.time())+3600))
-            release = dict(sha=self.target, version="0.4.30", expires=time.time()+3600)
+            release = dict(sha=self.target, size=len(self.image), version="0.4.30", expires=time.time()+3600)
             v.ops.release.side_effect = lambda: release.copy()
             v.ops.atomic.side_effect = lambda p,data: p.write_bytes(data)
 
@@ -88,7 +104,7 @@ class BoxTrial(unittest.TestCase):
             (Path(tmp) / "until").write_text(str(expires))
             (Path(tmp) / "app.bin").write_bytes(self.image)
             ops.atomic(Path(tmp) / "release.json", json.dumps(dict(
-                version="0.4.30", sha=self.target, expires=expires)).encode())
+                version="0.4.30", size=len(self.image), sha=self.target, expires=expires)).encode())
             diag = dict.fromkeys(("epoch wake echo_skipped tts gaps dac_ms dac_errors "
                 "touch_errors asr models tools spoken vad candidates speech joined_ms start_ms "
                 "final_ms text_ms pcm_ms farewell_ms exits cpu0 cpu1 ui_ms flush_ms polls press "

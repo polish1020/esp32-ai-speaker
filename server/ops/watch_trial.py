@@ -26,6 +26,44 @@ def decide(row, age, source, target, slot, version, approved):
     return "wait"
 
 
+class DownloadProgress:
+    """Rebuild diagnostics from stored reports. Never replay a control decision."""
+
+    def __init__(self, release, source):
+        # ops.package signs regular images for exactly 24 hours.
+        self.start = release["expires"] - 86400
+        self.size = release["size"]
+        self.source = source
+        self.boot = None
+        self.failures = set()
+        self.cached = None
+
+    def observe(self, rows):
+        delta = None
+        received = False
+        for _, stamp, row in rows:
+            if stamp < self.start or row["attempt"] != self.source or row["pending"]:
+                continue
+            if self.boot != row["boot"]:
+                self.boot = row["boot"]
+                self.failures.clear()
+                self.cached = None
+            for ms, name in row.get("events", []):
+                # An old batch may arrive late or be sent more than once.
+                if name == "download_failed" and stamp - row["uptime"] + ms/1000 >= self.start:
+                    self.failures.add(ms)
+            cached = row.get("diag", {}).get("cached")
+            if cached is None:
+                continue
+            delta = None if self.cached is None else cached - self.cached
+            self.cached = cached
+            received = True
+        if received:
+            pct = round(100 * self.cached / self.size, 2)
+            print("cached", self.cached, "failures", len(self.failures),
+                  "percent", pct, "delta", delta, flush=True)
+
+
 def watch(visit, source, target, slot, version, restore_agent):
     ops = visit.ops
     release = ops.release()
@@ -35,7 +73,7 @@ def watch(visit, source, target, slot, version, restore_agent):
         raise ValueError("Expected an unconfirmed regular release matching the image")
     until = min(release["expires"], int((visit.HERE / "until").read_text()))
     approved = None
-    failures = set()
+    progress = DownloadProgress(release, source)
     last = 0
     installed = False
     print("watching", version, flush=True)
@@ -49,17 +87,17 @@ def watch(visit, source, target, slot, version, restore_agent):
             break
         if now >= until:
             break
-        rows = ops.latest(1)
+        # Replay only diagnostics after restart. Only the newest live report
+        # can approve a trial or withdraw the release.
+        rows = ops.latest(4096, last)
         if rows and rows[-1][0] != last:
+            progress.observe(rows)
             last, stamp, row = rows[-1]
             action = decide(row, now-stamp, source, target, slot, version, approved)
             if action == "source":
-                for ms, name in row.get("events", []):
-                    if name == "download_failed":
-                        failures.add((row["boot"], ms))
+                for _, name in row.get("events", []):
                     if name in ("rollback", "verify_failed", "flash_failed", "rejected"):
                         action = "mismatch"
-                print("cached", row.get("diag", {}).get("cached"), "failures", len(failures), flush=True)
             if action == "mismatch":
                 break
             if action == "confirm":
