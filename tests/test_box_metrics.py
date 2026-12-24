@@ -2,7 +2,7 @@ import datetime
 import json
 import unittest
 
-from tools.box_metrics import summarize
+from tools.box_metrics import idle_samples, summarize
 
 
 class Timeline(unittest.TestCase):
@@ -25,3 +25,20 @@ class Timeline(unittest.TestCase):
         self.assertEqual(rows[2]["rssi_dbm"], -55)
         self.assertNotIn("private", str(rows))
         self.assertNotIn("boot1", str(rows))
+
+    def test_idle_cadence_filters_startup_noise_touch_and_ota(self):
+        def line(sec, boot="secret", vad=1, presses=0, cached=0, cpu=80, peak=70):
+            d = dict(epoch=1, vad=vad, press=presses, wake=0, tts=0, touch_errors=0,
+                     dac_errors=0, cached=cached, cpu0=cpu, cpu1=4, ui_ms=peak, polls=sec*60)
+            row = dict(version="0.4.26", provider="agent", state="Idle", pending=False,
+                       afe=True, uptime=sec, boot=boot, events=[], diag=d)
+            return "2026-12-24T04:00:00Z " + json.dumps(row)
+        rows = list(idle_samples([line(1), line(7), line(38), line(68, peak=64),
+                                  line(100, vad=2), line(131, vad=2, presses=1),
+                                  line(162, boot="other"), line(193, cached=1500),
+                                  line(224), line(255, cpu=101), line(375)]))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["intervals"], 2)
+        self.assertEqual(rows[0]["ui_peak_median_ms"], 67)
+        self.assertEqual(rows[0]["poll_hz"], 60)
+        self.assertNotIn("secret", str(rows))

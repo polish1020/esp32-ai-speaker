@@ -1,6 +1,8 @@
 """Summarize private BOX telemetry from stdin without printing device IDs or messages."""
 
+import argparse
 import datetime
+import statistics
 import json
 import sys
 
@@ -47,9 +49,49 @@ def summarize(lines, now):
         yield stats
 
 
+def idle_samples(lines):
+    """Compare undisturbed, normal cadence heartbeat intervals by firmware and mode."""
+    groups = {}
+    prev = None
+    for line in lines:
+        if not line.strip():
+            continue
+        row = json.loads(line.split(" ", 1)[1])
+        d = row.get("diag", {})
+        prior, prev = prev, row
+        if not prior or any(row[k] != prior[k] for k in ("version", "boot", "provider")):
+            continue
+        elapsed = row["uptime"] - prior["uptime"]
+        if not 28 <= elapsed <= 35 or row.get("events"):
+            continue
+        if any(r["pending"] or not r["afe"] or r["state"] != "Idle"
+               or r.get("diag", {}).get("cached") for r in (prior, row)):
+            continue
+        before = prior.get("diag", {})
+        if any(k not in d or d[k] != before.get(k) for k in
+               ("epoch", "vad", "press", "wake", "tts", "touch_errors", "dac_errors")):
+            continue
+        if any(d.get(k, 101) > 100 for k in ("cpu0", "cpu1")) or not d.get("ui_ms"):
+            continue
+        if "polls" not in before or d.get("polls", -1) < before["polls"]:
+            continue
+        groups.setdefault((row["version"], row["provider"]), []).append(
+            (d["cpu0"], d["cpu1"], d["ui_ms"], d["polls"] - before["polls"], elapsed))
+    for (version, mode), intervals in groups.items():
+        c0, c1, ui, polls, seconds = zip(*intervals)
+        yield dict(version=version, mode=mode, intervals=len(ui), seconds=sum(seconds),
+                   cpu0_median=statistics.median(c0), cpu1_median=statistics.median(c1),
+                   ui_peak_median_ms=statistics.median(ui), ui_peak_max_ms=max(ui),
+                   poll_hz=round(sum(polls) / sum(seconds), 1))
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--idle", action="store_true", help="Compare quiet idle windows only")
     try:
-        for entry in summarize(sys.stdin, datetime.datetime.now(datetime.timezone.utc)):
+        entries = (idle_samples(sys.stdin) if parser.parse_args().idle else
+                   summarize(sys.stdin, datetime.datetime.now(datetime.timezone.utc)))
+        for entry in entries:
             print(json.dumps(entry, ensure_ascii=False))
     except (ValueError, KeyError, TypeError):
         raise SystemExit("Expected timestamped BOX logs from cloud_ops logs") from None

@@ -44,7 +44,22 @@ python3 -m tools.cloud_ops --private-ip logs -n 8
 
 ```sh
 python3 -m tools.cloud_ops --private-ip logs -n 12 | python3 -m tools.box_metrics
+python3 -m tools.cloud_ops --private-ip logs -n 20 | python3 -m tools.box_metrics --idle
 ```
+
+加 `--idle` 后只比较同次开机、同一模式、相邻 28–35 秒的已确认健康待机样本。跳过有新事件、触摸、VAD、语音或 SD 升级缓存的区间，按版本、模式汇总，没有合格区间时无输出。若要比较不同版本，可在升级前后分别运行并保留汇总。intervals 是参与统计的区间数。ui_peak_median_ms 表示每段内最长主循环间隔的中位数。poll_hz 是按总时长加权的触摸轮询频率，不能代替真实触摸响应测试。
+
+从 0.4.27 开始，主任务在 CPU1，触摸采样间隔 10 ms，LVGL 读触摸周期 8 ms、刷新周期 16 ms。使用独立的新构建目录并指定新的 SDKCONFIG，检查生成的配置中 ESP_MAIN_TASK_AFFINITY_CPU1=y、LV_DISP_DEF_REFR_PERIOD=16。旧构建目录的配置可能覆盖默认值。
+
+云端小豆用信号量启动连接任务。单帧 PCM 为 20 ms，积压时先按 12 ms 发送，接近预留限额后按 18 ms 发送，追上后回到 20 ms。直连豆包与板上 ASR 的发送节奏保持原值。限额对应 bridge/voice.mjs 的 100 帧、每 18 ms 恢复一帧，变更网关时同步检查 main/uplink.h。可在仓库根目录执行以下主机回归。
+
+```sh
+bash tests/run_dial_host.sh
+cc -std=c11 -Wall -Wextra -Werror -Imain tests/uplink_test.c -o build-dial-host/uplink_test
+build-dial-host/uplink_test
+```
+
+上行测试输出为连接就绪后追到最多积压三帧的模拟耗时，旧版的 -1 表示已超出模拟网关限额。仿真未包含实际网络延迟、识别、模型和合成耗时。
 
 `0.4.22` 起在配对 IP 上报中增加语音统计，`0.4.23` 增加性能统计。部署顺序为先更新临时运维目录中的 `ops.py` 并确认旧版继续上报，再发应用镜像。原域名服务使用既有精简字段。每次重启从头计数，只在同一启动标识内比较。以下字段均为计数或时间，不含录音和转写。
 
