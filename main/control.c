@@ -7,6 +7,8 @@ extern atomic_uint touch_polls, touch_reports, touch_errors, full_flush_ms;
 #include "device_tools.h"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
+#include "esp_system.h"
+#include "freertos/semphr.h"
 #include "esp_ota_ops.h"
 #include "esp_https_server.h"
 #include "esp_log.h"
@@ -38,6 +40,7 @@ static esp_timer_handle_t retry;
 static bool configured;
 static atomic_bool scan_done, planned_reconnect;
 static atomic_uint wifi_generation, scan_count, move_count;
+static atomic_uint disconnect_reason;
 static mesh_policy_t mesh;
 
 static void connect_later(void *arg) {
@@ -61,6 +64,7 @@ static void network_event(void *arg, esp_event_base_t base, int32_t id, void *da
     } else if (id == WIFI_EVENT_STA_START && configured) {
         esp_wifi_connect();
     } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
+        disconnect_reason = ((wifi_event_sta_disconnected_t *)data)->reason;
         ++wifi_generation;
         ops_network(false);
         device_tools_network(false);
@@ -234,7 +238,62 @@ static void usb_setup(void *arg) {
     }
 }
 
+// Only numeric counters. Never store network identifiers, PCM or message bodies.
+enum { SAMPLE_LIMIT = 60 };
+typedef struct {
+    uint32_t ms, drops, queue, disconnects, reason, moves, internal, psram, stack;
+    uint32_t joined, final, pcm;
+    int peaks[4], rssi;
+    phase_t phase;
+    bool online, tools;
+} sample_t;
+typedef struct {
+    unsigned next, count;
+    bool paused;
+    int peaks[4];
+    sample_t rows[SAMPLE_LIMIT];
+} history_t;
+static history_t *history;
+static SemaphoreHandle_t history_lock;
+
+static void sample(phase_t phase, bool online) {
+    if (!xSemaphoreTake(history_lock, 0))
+        return;
+    if (!history->paused) {
+        for (int i = 0; i < 4; i++) {
+            int peak = channel_peak[i];
+            if (peak > history->peaks[i])
+                history->peaks[i] = peak;
+        }
+        uint32_t ms = now_ms();
+        bool tools = device_tools_online();
+        sample_t *last = &history->rows[(history->next + SAMPLE_LIMIT - 1) % SAMPLE_LIMIT];
+        if (!history->count || ms - last->ms >= 2000 || last->online != online ||
+            last->phase != phase || last->tools != tools || last->disconnects != wifi_generation) {
+            sample_t *row = &history->rows[history->next];
+            *row = (sample_t){
+                .ms = ms, .phase = phase, .online = online, .tools = tools,
+                .disconnects = wifi_generation, .reason = disconnect_reason, .moves = move_count,
+                .drops = dropped_frames, .queue = backlog_max,
+                .internal = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                .psram = heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM),
+                .stack = uxTaskGetStackHighWaterMark(NULL),
+                .joined = voice_trace.joined, .final = voice_trace.final, .pcm = voice_trace.pcm,
+            };
+            if (online && esp_wifi_sta_get_rssi(&row->rssi) != ESP_OK)
+                row->rssi = 0;
+            memcpy(row->peaks, history->peaks, sizeof row->peaks);
+            memset(history->peaks, 0, sizeof history->peaks);
+            history->next = (history->next + 1) % SAMPLE_LIMIT;
+            if (history->count < SAMPLE_LIMIT)
+                history->count++;
+        }
+    }
+    xSemaphoreGive(history_lock);
+}
+
 void publish_status(const session_t *s, int vol, int light, bool sd, const char *ip, bool ready) {
+    sample(s->phase, strcmp(ip, "Offline") != 0);
     snapshot_t snap;
     audio_ready = ready && ops_healthy();
     ops_snapshot(s, pending, audio_ready);
@@ -292,6 +351,49 @@ static esp_err_t get_status(httpd_req_t *r) {
     return httpd_resp_sendstr(r, snap.body);
 }
 
+static esp_err_t diagnostics(httpd_req_t *r) {
+    if (!authorized(r))
+        return ESP_FAIL;
+    history_t *copy = heap_caps_malloc(sizeof *copy, MALLOC_CAP_SPIRAM);
+    const size_t capacity = 16384;
+    char *body = heap_caps_malloc(capacity, MALLOC_CAP_SPIRAM);
+    if (!body || !copy) {
+        free(copy);
+        free(body);
+        return httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "No memory");
+    }
+    xSemaphoreTake(history_lock, portMAX_DELAY);
+    *copy = *history;
+    xSemaphoreGive(history_lock);
+    size_t used = snprintf(body, capacity,
+        "{\"version\":\"%s\",\"reset\":%d,\"enabled\":%s,\"columns\":[\"ms\",\"online\",\"rssi\","
+        "\"disconnects\",\"reason\",\"moves\",\"tools\",\"phase\",\"ref\",\"mic1\",\"unused\",\"mic2\","
+        "\"drops\",\"queue_max\",\"internal_min\",\"psram_min\",\"ui_stack_min\","
+        "\"joined_ms\",\"final_ms\",\"pcm_ms\"],\"rows\":[",
+        esp_app_get_description()->version, esp_reset_reason(), copy->paused ? "false" : "true");
+    for (unsigned i = 0; i < copy->count && used < capacity; i++) {
+        sample_t *p = &copy->rows[(copy->next + SAMPLE_LIMIT - copy->count + i) % SAMPLE_LIMIT];
+        used += snprintf(body + used, capacity - used,
+            "%s[%u,%d,%d,%u,%u,%u,%d,\"%s\",%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u]",
+            i ? "," : "", (unsigned)p->ms, p->online, p->rssi, (unsigned)p->disconnects,
+            (unsigned)p->reason, (unsigned)p->moves, p->tools, phase_name(p->phase),
+            p->peaks[0], p->peaks[1], p->peaks[2], p->peaks[3], (unsigned)p->drops,
+            (unsigned)p->queue, (unsigned)p->internal, (unsigned)p->psram, (unsigned)p->stack,
+            (unsigned)p->joined, (unsigned)p->final, (unsigned)p->pcm);
+    }
+    free(copy);
+    if (used > capacity - 2) {
+        free(body);
+        return httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "History too large");
+    }
+    memcpy(body + used, "]}", 2);
+    httpd_resp_set_type(r, "application/json");
+    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+    esp_err_t result = httpd_resp_send(r, body, used + 2);
+    free(body);
+    return result;
+}
+
 static esp_err_t reject(httpd_req_t *r, const char *reason) {
     httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, reason);
     return ESP_FAIL;
@@ -347,6 +449,14 @@ static esp_err_t command(httpd_req_t *r) {
     if (strlen(buf) != n)
         return reject(r, "Bad command");
     speaker_event_t ev = {0};
+    if (!strcmp(buf, "diagnostics=0") || !strcmp(buf, "diagnostics=1")) {
+        xSemaphoreTake(history_lock, portMAX_DELAY);
+        if (!strcmp(buf, "diagnostics=0"))
+            memset(history, 0, sizeof *history);
+        history->paused = !strcmp(buf, "diagnostics=0");
+        xSemaphoreGive(history_lock);
+        return httpd_resp_sendstr(r, "ok");
+    }
     if (!strcmp(buf, "confirm")) {
         if (!control_confirm())
             return reject(r, "No healthy pending update");
@@ -449,6 +559,7 @@ static void serve(void) {
     ESP_ERROR_CHECK(httpd_ssl_start(&server, &c));
     const httpd_uri_t routes[] = {
         {.uri = "/api/status", .method = HTTP_GET, .handler = get_status},
+        {.uri = "/api/diagnostics", .method = HTTP_GET, .handler = diagnostics},
         {.uri = "/api/control", .method = HTTP_POST, .handler = command},
         {.uri = "/api/ota", .method = HTTP_POST, .handler = ota},
     };
@@ -457,6 +568,9 @@ static void serve(void) {
 }
 
 void control_init(void) {
+    history = heap_caps_calloc(1, sizeof *history, MALLOC_CAP_SPIRAM);
+    history_lock = xSemaphoreCreateMutex();
+    assert(history && history_lock);
     status_q = xQueueCreate(1, sizeof(snapshot_t));
     assert(status_q);
     esp_ota_img_states_t state;

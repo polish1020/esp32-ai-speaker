@@ -128,7 +128,7 @@ def provision(port, line):
 def valid_command(command):
     if command in ("stop", "doubao", "agent", "local", "tone", "confirm"):
         return True
-    if re.fullmatch(r"voice=[0-8]", command):
+    if re.fullmatch(r"voice=[0-8]|diagnostics=[01]", command):
         return True
     match = re.fullmatch(r"(brightness|volume)=([0-9]{1,3})", command)
     return bool(
@@ -185,7 +185,11 @@ class Speaker:
                     "GET" if data is None else "POST", "/api/" + path, data, headers
                 )
                 resp = conn.getresponse()
-                text = resp.read(8192).decode()
+                limit = 16384 if path == "diagnostics" else 8192
+                raw = resp.read(limit + 1)
+                if len(raw) > limit:
+                    raise ValueError("Oversized response")
+                text = raw.decode()
                 if resp.status != 200:
                     raise ValueError(f"{resp.status}: {text}")
                 return text
@@ -221,10 +225,10 @@ def panel(device, port):
                 return self.send_error(403)
             if self.path == base:
                 return self.send(html, "text/html")
-            if self.path == base + "status":
+            if self.path in (base + "status", base + "diagnostics"):
                 try:
                     return self.send(
-                        device.request("status").encode(), "application/json"
+                        device.request(self.path[len(base):]).encode(), "application/json"
                     )
                 except (OSError, ValueError, http.client.HTTPException):
                     return self.send_error(502)
@@ -273,7 +277,7 @@ def main():
     pairing.add_argument("port")
     pairing.add_argument("--host", default="")
     pairing.add_argument("--clear", action="store_true")
-    for cmd in ("status", "control", "ota", "panel"):
+    for cmd in ("status", "diagnostics", "control", "ota", "panel"):
         subpar = sub.add_parser(cmd)
         subpar.add_argument("ip")
         if cmd == "control":
@@ -293,6 +297,9 @@ def main():
     dev = Speaker(args.ip)
     if args.action == "panel":
         return panel(dev, args.port)
+    if args.action == "diagnostics":
+        print(json.dumps(json.loads(dev.request("diagnostics"))))
+        return
     status = json.loads(dev.request("status"))
     if args.action == "status":
         print(json.dumps(status, indent=2))

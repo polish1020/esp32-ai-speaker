@@ -12,6 +12,10 @@ from tools import speaker
 
 class ClientTests(unittest.TestCase):
     def test_command_bounds(self):
+        for value in ("diagnostics=1", "diagnostics=0"):
+            self.assertTrue(speaker.valid_command(value))
+        for value in ("diagnostics=2", "diagnostics=01", "diagnostics=0\n"):
+            self.assertFalse(speaker.valid_command(value))
         for value in ("volume=0", "volume=100", "brightness=5", "doubao", "local", "agent", "stop", "confirm"):
             self.assertTrue(speaker.valid_command(value))
         for value in ("brightness=4", "volume=-1", "volume=101", "tone\n", "volume=1.0", "erase"):
@@ -84,7 +88,10 @@ class ClientTests(unittest.TestCase):
                 received.append((self.path, self.headers, self.rfile.read(int(self.headers.get("Content-Length", 0)))))
                 self.send_response(200)
                 self.end_headers()
-                self.wfile.write(b'{"state":"Idle"}')
+                if self.path == "/api/diagnostics":
+                    self.wfile.write(b" " * 9000 + b'{"rows":[]}')
+                else:
+                    self.wfile.write(b'{"state":"Idle"}')
 
             do_POST = do_GET
 
@@ -100,6 +107,7 @@ class ClientTests(unittest.TestCase):
                     self.assertEqual(json.loads(dev.request("status"))["state"], "Idle")
                     dev.request("control", b"tone")
                     self.assertEqual(received[1][2], b"tone")
+                    self.assertEqual(json.loads(dev.request("diagnostics")), {"rows": []})
                     self.assertTrue(received[0][1]["Authorization"] == "Bearer " + dev.token)
                     image = (speaker.ROOT / "build/ai_speaker.bin").read_bytes()
                     dev.request("ota", image)
@@ -110,7 +118,7 @@ class ClientTests(unittest.TestCase):
                     dev.cert = b"wrong cert"
                     with self.assertRaisesRegex(ValueError, "Wrong device"):
                         dev.request("status")
-                    self.assertEqual(len(received), 3)
+                    self.assertEqual(len(received), 4)
             finally:
                 srv.shutdown()
                 thread.join()

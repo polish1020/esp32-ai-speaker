@@ -44,6 +44,18 @@ static void tap(int px, int py) {
     pressed = false;
     advance();
 }
+#ifndef CHECK_OLD_ABSOLUTE
+static bool visible(const char *text) {
+    lv_obj_t *screen = lv_scr_act();
+    for (uint32_t i = 0; i < lv_obj_get_child_cnt(screen); i++) {
+        lv_obj_t *child = lv_obj_get_child(screen, i);
+        if (lv_obj_check_type(child, &lv_label_class) && !lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN) &&
+            !strcmp(lv_label_get_text(child), text))
+            return true;
+    }
+    return false;
+}
+#endif
 int main(void) {
     lv_init();
     static lv_color_t buf[360 * 360];
@@ -63,6 +75,23 @@ int main(void) {
     dial_init(action);
     session_t state = {.phase=IDLE, .provider=AGENT};
     struct tm clock = {.tm_year=126};
+#ifndef CHECK_OLD_ABSOLUTE
+    dial_update(&state, &clock, false, value, 65);
+    assert(visible("正在连接"));
+    lv_tick_inc(15000);
+    dial_update(&state, &clock, false, value, 65);
+    assert(visible("网络未连接"));
+    dial_update(&state, &clock, true, value, 65);
+    assert(!visible("网络未连接"));
+    dial_update(&state, &clock, false, value, 65);
+    assert(visible("正在重连"));
+    lv_tick_inc(14999);
+    dial_update(&state, &clock, false, value, 65);
+    assert(visible("正在重连"));
+    lv_tick_inc(1);
+    dial_update(&state, &clock, false, value, 65);
+    assert(visible("网络未连接"));
+#endif
     dial_update(&state, &clock, true, value, 65);
     advance();
     tap(180, 286);

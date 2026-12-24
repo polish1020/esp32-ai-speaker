@@ -17,6 +17,8 @@ static lv_obj_t *settings, *provider, *levels[2], *back;
 static dial_action_cb callback;
 static phase_t phase;
 static bool busy, online, open;
+static bool was_online;
+static uint32_t offline_since;
 static int volume, light, level, frame;
 static uint32_t changed, last_frame, touched;
 static unsigned taps;
@@ -169,6 +171,7 @@ static void touch(lv_event_t *ev) {
 }
 
 void dial_init(dial_action_cb action) {
+    offline_since = lv_tick_get();
     callback = action;
     screen = lv_scr_act();
     lv_obj_clear_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
@@ -244,6 +247,9 @@ void dial_update(const session_t *s, const struct tm *local, bool connected, int
     }
     phase = s->phase;
     busy = s->working;
+    if (online && !connected)
+        offline_since = lv_tick_get();
+    was_online |= connected;
     online = connected;
     volume = vol;
     light = brightness;
@@ -273,7 +279,11 @@ void dial_update(const session_t *s, const struct tm *local, bool connected, int
         if (synced)
             snprintf(buf, sizeof buf, "%d月%d日  周%s", local->tm_mon+1, local->tm_mday, week[local->tm_wday]);
         bool notice = words[0] && lv_tick_elaps(changed) < 3200;
-        set(date_text, notice ? words : !online ? "网络未连接" : synced ? buf : "正在校时");
+        const char *date = synced ? buf : "正在校时";
+        if (!online)
+            date = lv_tick_elaps(offline_since) >= 15000 ? "网络未连接" :
+                   was_online ? "正在重连" : "正在连接";
+        set(date_text, notice ? words : date);
         set(subtitle, "");
         return;
     }

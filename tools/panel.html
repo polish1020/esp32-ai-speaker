@@ -19,6 +19,11 @@ meter{width:55%;height:12px}.level{margin:12px 0}.level output{min-width:55px;te
 footer{border-top:1px solid #33414c;padding:16px 0;overflow-wrap:anywhere}#result{min-height:24px;color:#ffc67d}
 #update{background:#213944;padding:14px;border-radius:14px;margin:12px 0}
 @media(max-width:680px){section{grid-template-columns:1fr}.dial{width:240px}main{margin:3vh auto}}
+details{margin:18px 0}summary{cursor:pointer;color:#75e3c6}
+#history{max-height:240px;overflow:auto;font-size:14px}
+table{border-collapse:collapse;text-align:right;width:100%;white-space:nowrap}
+td,th{padding:5px 8px;border-bottom:1px solid #33414c}
+a{color:#75e3c6}
 </style>
 <main>
 <header><h1>桌面音箱 <small> / 设备调试</small></h1><span id="connection">正在连接</span></header>
@@ -36,6 +41,17 @@ footer{border-top:1px solid #33414c;padding:16px 0;overflow-wrap:anywhere}#resul
 <div class="row actions"><button class="primary" data-cmd="tone">播放测试音</button><button data-cmd="stop">结束对话</button><button data-cmd="doubao">豆包</button><button data-cmd="agent">云端小豆</button><button data-cmd="local" id="local">本地小豆</button></div>
 </fieldset>
 </section>
+<details id="diagnostics">
+<summary>连接与音频诊断</summary>
+<p id="summary" role="status"></p>
+<div class="row actions">
+<button id="refresh">刷新记录</button>
+<button id="toggle" disabled>暂停并清空</button>
+<a id="export" href="diagnostics" download="speaker-diagnostics.json" hidden>导出 JSON</a>
+</div>
+<p><small>只保留本次开机最近 60 条指标。重启后重新采集。信号为 — 时尚未取得读数。</small></p>
+<div id="history"></div>
+</details>
 <footer><div id="audio"></div><span id="meta"></span><p id="result" role="status"></p><small>此页面只连接本机管理工具。音量条显示设备采样峰值，不传输录音。</small></footer>
 </main>
 <script>
@@ -70,7 +86,41 @@ async function send(cmd){
   }catch{set("result","无法连接本机管理工具");}
 }
 el("voice").onchange=()=>send("voice="+el("voice").selectedIndex);
-for(const button of document.querySelectorAll("button"))button.onclick=()=>send(button.dataset.cmd);
+for(const button of document.querySelectorAll("button[data-cmd]"))button.onclick=()=>send(button.dataset.cmd);
+async function refresh(){
+  const toggle=el("toggle"), history=el("history");
+  toggle.disabled=el("refresh").disabled=el("export").hidden=true;
+  history.replaceChildren();
+  set("summary","正在读取…");
+  try{
+    const r=await fetch("diagnostics"); if(!r.ok)throw Error();
+    const d=await r.json();
+    const table=document.createElement("table");
+    const add=values=>{
+      const row=table.insertRow();
+      for(const val of values)row.insertCell().textContent=val;
+    };
+    add(["开机秒数","网络","信号 dBm","断开次数","原因码","工具","对话","丢帧","队列峰值"]);
+    for(const row of d.rows.reverse()){
+      const p=Object.fromEntries(d.columns.map((k,i)=>[k,row[i]]));
+      add([(p.ms/1000).toFixed(1),p.online?"在线":"未连接",p.rssi||"—",p.disconnects,
+           p.reason||"—",p.tools?"已连接":"未连接",({Idle:"待机",Speaking:"播放",Listening:"聆听"})[p.phase],p.drops,p.queue_max]);
+    }
+    set("summary",(d.enabled?"正在采集":"已暂停")+" · "+d.rows.length+" 条 · 启动原因码 "+d.reset);
+    if(d.rows.length)history.append(table);
+    el("export").hidden=!d.rows.length;
+    toggle.textContent=d.enabled?"暂停并清空":"恢复采集";
+    toggle.onclick=async()=>{
+      toggle.disabled=el("refresh").disabled=true;
+      await send(d.enabled?"diagnostics=0":"diagnostics=1");
+      await refresh();
+    };
+    toggle.disabled=false;
+  }catch{set("summary","无法读取记录，请检查连接和固件版本。");}
+  finally{el("refresh").disabled=false;}
+}
+el("refresh").onclick=refresh;
+el("diagnostics").ontoggle=()=>{if(el("diagnostics").open&&!el("refresh").disabled)refresh();};
 for(const [name,out] of [["volume","vol"],["brightness","light"]]){
   el(name).oninput=()=>{editing=name;set(out,el(name).value+"%");};
   el(name).onchange=async()=>{await send(name+"="+el(name).value);editing=null;};

@@ -225,10 +225,12 @@ static void handle(speaker_event_t e) {
         }
         break;
     case ONLINE:
+        ui_dirty = true;
         ops_log("online");
         strlcpy(address, e.text, sizeof address);
         break;
     case OFFLINE:
+        ui_dirty = true;
         ops_log("offline");
         strlcpy(address, "Offline", sizeof address);
         stop();
