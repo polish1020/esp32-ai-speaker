@@ -75,6 +75,8 @@ python tools/speaker.py panel IP
 python tools/speaker.py control IP tone
 python tools/speaker.py control IP volume=35
 python tools/speaker.py control IP brightness=60
+python tools/speaker.py control IP face=2
+python tools/speaker.py control IP guard=1
 python tools/speaker.py control IP stop
 python tools/speaker.py control IP doubao
 ```
@@ -84,7 +86,15 @@ python tools/speaker.py control IP doubao
 - `POST /api/control` 接收一条文本指令。除上述命令外还有 `agent`、`local`、`voice=0..8`（云端小豆下次会话生效）和 `confirm`。收到 queued 表示进入队列，随后检查实际状态。
 - `POST /api/ota` 接收应用镜像，附带 X-SHA256。使用配套工具上传。不要把管理接口开放到公网。
 
+### 待机表盘和打断方式
+
+待机时左右滑动，或轻点齿轮两侧的箭头。四种表盘依次为小豆、金针、落日、星轨，对应 `face=0..3`。点齿轮或上下滑动进入设置。中央轻点和长按仍为对话和测试音。表盘每分钟更新时间，无秒针动画。
+
+在已配对的管理面板切换表盘或打断方式。两项只在待机时接受，写入设备偏好后重启保持。回读 `status` 中的 `face`、`guard` 核对实际结果。选择“喊小豆打断”时，播报中先单独叫名字，等屏幕回到“我在听”再问。点中央仍能直接停止。选择“自由插话”恢复边播边听，大音量下可能把外放当作提问。
+
 ### 区分 Wi-Fi、工具和对话故障（0.4.46 起）
+
+诊断表中 `cpu0`、`cpu1` 是上条记录至本条记录的平均忙碌百分比，按上一行的状态归类。101 表示无有效区间，面板显示横线。短于 250 ms 或超过采样时限的间隔不用于统计。`internal_free` 为当前片内可用字节，`internal_min` 是低水位。`rx_overruns`、`tts_gaps`、`wake_compute_ms` 为本次启动累计值。高频状态查询本身会占用处理时间，做性能对照时优先事后读取历史。
 
 时钟页开机显示“正在连接”，拿到 IP 后显示日期或校时状态。丢失连接后先显示“正在重连”。从初始化或这次掉线算起，满 15 秒仍无 IP 才显示“网络未连接”。该提示只针对局域网，不反映 DSH、语音或工具认证状态。
 
@@ -160,6 +170,6 @@ python tools/speaker.py status IP
 1. IDF 5.5.2 的旧构建目录需要在 menuconfig 确认 `CONFIG_COMPILER_OPTIMIZATION_PERF=y`、`CONFIG_WS_BUFFER_SIZE=4096`、`CONFIG_SR_MN_CN_MULTINET5_RECOGNITION_QUANT8=y`、`CONFIG_SR_WN_WN9_HILEXIN=y`。WebSocket 升级响应头可能超过默认的 1024 字节。应用 OTA 不会更新模型区。旧模型区只有 WakeNet 时只能触摸开始。已按本工程 V2 分区表部署的机器，先核对并备份 model 分区，再通过 USB 写入并校验同一构建的 `build/srmodels/srmodels.bin`，起点 `0xa10000`。不要擦全片或覆盖 NVS。
 2. 在本机终端运行 `python tools/speaker.py setup-local PORT --volatile`，输入支持工具调用的 Agent Plan 模型名和专属密钥。首次试用仅在本次启动有效，必须待机，已有配置时不可临时覆盖。先验证再决定是否持久保存。普通方舟 Key、Seeduplex Key 和 DSH 配对码不能替代套餐密钥。USB 配置不会修改 Wi-Fi、局域网证书或运维身份。
 3. 持久保存需在已确认固件上执行 `python tools/speaker.py setup-local PORT`。注意本板 NVS 未加密，可物理读取。用 `--clear` 删除本地配置，若设备遗失请在服务端轮换密钥。保存和清除都会重启。
-4. 待机时点底部齿轮或滑动打开设置，点服务名循环切换已配置的服务，点底部箭头返回，或用本机面板和 `python tools/speaker.py control IP local`、`python tools/speaker.py control IP agent`。会话中可说“切换到本地小豆”或“切换到云端小豆”。“切换到小豆”仍选择云端。切换时终止旧播报和旧工具请求。云端不可用时请点击切换，不自动向其他服务转发音频。
+4. 待机时点底部齿轮或上下滑动打开设置，点服务名循环切换已配置的服务，点底部箭头返回，或用本机面板和 `python tools/speaker.py control IP local`、`python tools/speaker.py control IP agent`。会话中可说“切换到本地小豆”或“切换到云端小豆”。“切换到小豆”仍选择云端。切换时终止旧播报和旧工具请求。云端不可用时请点击切换，不自动向其他服务转发音频。
 5. 本地模式固定团子。在时钟页说“小豆”，识别连接就绪后约 1.2 秒内没有收到问题就交给模型问候。轻点中央静默开始，再点中央停止。单独的“再见”在播报结束后退出，插话取消退出，“结束对话”不会触发退出。播完后 45 秒无交互退出。
 6. 本机 HTTPS 状态中 `local_configured` 表示本地模式可选，`xiaodou_wake` 表示小豆唤醒模型已加载。`local_counts` 依次为本次启动以来的识别连接就绪、模型 HTTP 成功、工具回执、完整语音入队次数。入队不代表实际听到声音。`wake_counts` 依次为待机人声段、关键词候选、成功投递的语音唤醒事件。`echo_skipped` 是判作回采而过滤的识别定稿数，包含与外放重叠的短片段，不能当成已证实的回声次数。`flush_ms` 是最近一次整屏传输耗时，单位为毫秒，不含绘制。`tts` 依次为双向合成会话数、已排入的时间戳字幕数和播放队列空等超过 80 毫秒后仍收到同轮音频的次数。`audio_timing` 依次是最近一次起播缓冲的音频时长、最近一轮写入音频间隔的最大值（前两项为毫秒）、累计仅等待结束标志的次数和音频写入失败次数。这些数据不能替代听音。远程日志与设备工具服务需支持 provider 值 `local` 后再部署，语音不依赖它们。
