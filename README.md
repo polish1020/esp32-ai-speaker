@@ -22,7 +22,7 @@
 | 设备管理 | USB 配网、自动重连、时间同步、局域网 HTTPS、Mac 回环管理页、NVS 设置 | 首次配网、掉线重连和断电保持 |
 | 升级 | 两个 5 MiB 应用分区、远程签名清单、HTTPS 取包、试运行确认与回滚 | 验证 A → B、超时回退、确认后重启 |
 | 云端控制 | Harness 经 MCP 调用状态、音量、亮度、停止，已用模拟器联调 | 真机配对与外网 WSS、硬件回执 |
-| 扩展 | 可选 SD 卡挂载、服务切换状态和旧回复隔离 | 0.3.8 内置 20,976 个汉字，天气和音乐见计划 |
+| 扩展 | 可选 FAT32/exFAT SD 卡与 IP 升级断点缓存、服务切换状态和旧回复隔离 | 0.3.8 内置 20,976 个汉字，天气和音乐见计划 |
 
 已在 V2 真机验证局域网升级、本地小豆语音与音量查询。DSH 限时独立 WSS 和签名 OTA 已通过真机验证。正式域名 443、连续插话与 Seeduplex 仍待实测。请区分[已安装版本和候选代码](docs/TODO.md)。
 
@@ -33,11 +33,14 @@
 ```sh
 git clone https://github.com/polish1020/esp32-ai-speaker.git
 cd esp32-ai-speaker
+git switch fix/usb-audio-diagnostics
 idf.py --version
 python tools/init.py
 idf.py build
 python -m unittest discover -s tests -v
 ```
+
+**从旧版本升级构建环境**　0.4.25 启用 exFAT。已有工程先备份根目录的 `sdkconfig` 到仓库外并移走原文件，保留 `.local/`。用 ESP-IDF 5.5.2 运行 `idf.py reconfigure build`，让新版 `sdkconfig.defaults` 生效。自定义配置请核对差异后再合入。也可用独立目录 `idf.py -B build-sd -D SDKCONFIG="$PWD/build-sd/sdkconfig" reconfigure build`（Bash），注意发布工具默认读取 `build/`，不能将旧产物当成新版本。更新已配对设备见[预编译升级](docs/OPERATIONS.md#用已编译的-0425-做局域网升级)。
 
 第一次构建需要联网下载组件和语音模型。目标芯片和默认配置在项目中指定。测试使用本机模拟 HTTPS 设备和刚编译的镜像，无需音箱和云端密钥。
 

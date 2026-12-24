@@ -111,23 +111,27 @@ python tools/speaker.py status IP
 
 工具在上传前检查项目名、芯片、大小和运维版本标记。固件检查令牌、长度、摘要、应用格式和项目名。远程升级另验签名清单。局域网通道只校验设备管理凭据及镜像完整性。当前未开启硬件安全启动、Flash 加密或 NVS 加密。此构建用于个人开发，防止凭据外泄依赖保管好设备和本地文件。
 
-### 用已编译的 0.4.24 做局域网升级
+### 用已编译的 0.4.25 做局域网升级
 
-适用于已经配对的本台微雪 V2。云端有待发布版本时，先等远程操作结束并核对状态，避免同时更新。需要在音箱同一网络的电脑，使用配对时保留的 `.local/device.crt` 和 `.local/token`，以及已授权访问原 ECS 的 Workbench CLI。设置好 `BOX_INSTANCE`。在仓库根目录执行，`.local/lan-ip` 应为当前音箱地址。若地址已变，先从路由器核实。无需重新配对或写模型区。
+适用于已经配对的本台微雪 V2。云端有待发布版本时，先等远程操作结束并核对状态，避免同时更新。需要在音箱同一网络的电脑，使用配对时保留的 `.local/device.crt` 和 `.local/token`，以及从当前会话保存的 `Xiaodou-BOX-V2-0.4.25.bin`。若没有固件文件，可用已授权访问原 ECS 的 Workbench CLI 下载，先设置好 `BOX_INSTANCE`。在仓库根目录执行，`.local/lan-ip` 应为当前音箱地址。若地址已变，先从路由器核实。无需重新配对或写模型区。
 
 ```sh
 (
   set -eu
   ip="$(cat .local/lan-ip)"
   python3 tools/speaker.py status "$ip"
-  dir="$(mktemp -d .local/box424.XXXXXX)"
-  workbench download /opt/box-visit/release/app.bin "$dir/" -i "$BOX_INSTANCE" -r cn-shanghai
-  python3 tools/speaker.py ota "$ip" --image "$dir/app.bin" \
-    --sha256 73eb5691dc401c5795d559674d60201953f1d1a33bac94e4b5a044e1b81af557
+  image="$HOME/Downloads/Xiaodou-BOX-V2-0.4.25.bin"
+  if [ ! -f "$image" ]; then
+    dir="$(mktemp -d .local/box425.XXXXXX)"
+    workbench download /opt/box-visit/release/app.bin "$dir/" -i "$BOX_INSTANCE" -r cn-shanghai
+    image="$dir/app.bin"
+  fi
+  python3 tools/speaker.py ota "$ip" --image "$image" \
+    --sha256 f2475921e0b66718515d4a05720b4d9dad4bd1092b11adaf724877af034e9a39
 )
 ```
 
-这个摘要仅对应 2026-12-24 从提交 8da017b 的源文件构建的镜像，长度 3986736 字节。远端文件可能已被后续发布替换。工具会校验指定的摘要、板型、版本递增和空闲状态。如果镜像不同，按上面的本地构建流程重新编译，切勿改用未知摘要。重启后需在 180 秒内按[无线更新](OPERATIONS.md#无线更新)检查新版本、音频与触摸，验证通过再确认，核对 pending=false。云端小豆模式可能需要重新选择。
+这个摘要仅对应 2026-12-24 构建的 0.4.25 镜像（应用源文件见 f0fbcce），长度 4000432 字节。远端文件可能已被后续发布替换。工具会校验指定的摘要、板型、版本递增和空闲状态。如果镜像不同，按上面的本地构建流程重新编译，切勿改用未知摘要。重启后需在 180 秒内按[无线更新](OPERATIONS.md#无线更新)检查新版本、音频与触摸，验证通过再确认，核对 pending=false。云端小豆模式可能需要重新选择。
 
 ## 恢复
 

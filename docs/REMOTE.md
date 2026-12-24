@@ -27,6 +27,8 @@ python3 -m tools.cloud_ops --private-ip logs -n 8
 - 服务端 `private_ops.py` 兼容原来的 64 字节镜像摘要请求。升级只影响独立的 IP 运维服务，使用 1376 字节的应用层分块并设置 TCP_NODELAY。服务器日志的 queued 仅表示已交给本机网络栈的字节量，不能替代真机安装确认。
 - 某次升级可临时优先选择连接较好的时机。管理端可在独立服务的 `release/prefer_fast.json` 写入 `sha` 和 `until`，值分别为本次发布的完整摘要、未来 15 分钟内的 Unix 秒数。默认无文件。只有在摘要匹配且文件有效时，从接入连接到处理完认证上报超过 1.2 秒会推迟下发这次升级清单，正常保留上报记录。试运行确认和正在进行的下载不受影响。到期恢复正常下发。连接建立耗时无法保证后续网速。操作后清理本次临时文件。
 - 0.4.24 开始，已打开的 IP 下载流中断时，设备在本次安装内最多重连两次，镜像连接超时 12 秒，保留 180 秒下载时间检查。断点由已写入的字节数决定，重连后重新验证服务器证书并进行配对认证。请求为原摘要加 4 字节网络字节序偏移，响应长度须等于剩余长度。服务端核对发布状态、有效期和完整镜像摘要。设备继续累计整包 SHA-256，写完核验完整性、项目和版本，再设置下次启动槽。重启或外层重试不保存进度。局域网和原域名流程未改。
+- 从**已运行 0.4.25** 的设备开始，临时 IP 升级优先使用开机挂载的 SD 卡。支持 FAT32 和 exFAT。不会格式化卡。只使用卡根目录的 `XDOTA.PRT`（最多 5 MiB 加文件头），不存音频。已有同名非缓存文件时保留，回退到直接下载。卡不可用时也可直接安装。
+- 在空闲期分段预取，每次约 45 秒，阻塞读可能额外延迟。此阶段不锁语音，进入对话后会在读块间停止。心跳重新验证签名，按同一摘要继续，重启后也可续传。撤销发布不主动清卡。新摘要替换旧缓存。下载完成后的下次有效指令才锁定更新，边从卡读取边写入备用 Flash 槽，核对整包 SHA、应用和版本后切换。成功后尝试删除临时文件。确认流程与分区表不变。原域名和局域网更新不使用缓存。
 - 桌面版固定关闭 Wi-Fi 调制解调器休眠，连续供电时优先降低响应延迟。离电运行的耗电可能增加。使用旧构建目录时，核对 `CONFIG_LWIP_TCP_WND_DEFAULT=14400` 与 `CONFIG_LWIP_TCP_RECVMBOX_SIZE=12`。旧值分别为 5760 和 6。同时确认启用下文的 CPU 统计。保留板型和原分区。
 - 判断更新结果时先核对原始事件、设备版本和开机标识。设备安装期间不传运维心跳，下载结束后才会补发记录。用设备事件中同一次启动的毫秒时间差估算下载耗时，不用两条服务器日志的间距。多次失败时查同一时段 TCP 重传和上报间隔，保留可启动版本，按[局域网应用更新](OPERATIONS.md#无线更新)排除公网因素。
 
@@ -50,6 +52,7 @@ python3 -m tools.cloud_ops --private-ip logs -n 12 | python3 -m tools.box_metric
 | `ui_ms / flush_ms` | 上次采样以来最长 UI 循环间隔、最近整屏 DMA 传输耗时。整屏值可跨多轮保持不变。两者都不代表点按到显示的端到端延迟。 |
 | `polls / press / touch_errors` | 触摸轮询次数、按住采样次数及读取失败次数。press 含长按的多个采样。用 polls 差值除以 uptime 差值估算每秒轮询数。 |
 | `gaps / dac_ms / dac_errors` | 播放中队列空等至少约 80 ms 后又收到音频的次数、最近一轮最长写入间隔和累计写入失败。单纯迟到的结束事件不算断流。0.4.20 的云端模式没有完整统计前两项。 |
+| `sd / cached` | 0.4.25 起，启动时 SD 是否挂载成功（1 或 0）、最近处理的升级缓存字节数。重启后首次打开缓存前计数为 0。旧版缺少字段不能判断卡状态。 |
 | `backlog / dropped / rssi_loss / internal` | 上行队列历史峰值（每帧 20 ms，含建连）、丢帧数、Wi-Fi RSSI 绝对值（0 未知）和内部内存最大连续可分配字节数。 |
 
 现场建议记录同一距离、音量与时间，静置一分钟后触摸调节三次音量并恢复，间隔唤醒十次，再测连续五轮、单独“再见”和“小豆，再见”。对照安静与播放中两组。待机 CPU 低不能排除双工播放时的抢占。对话中才出现 gaps 且两核有余量时，检查语音包间隔、上行积压和网络重传。开口有 VAD 却没唤醒时先查本地识别，识别已定稿但无退出标记时再查网关。
@@ -119,7 +122,7 @@ sudo python3 -I /opt/speaker-ops/ops.py logs -n 5 -f
 
 ### 发布一次更新
 
-1. 核对运行槽、待机和供电。使用比设备当前版本更高的三段数字版本，修改 version.txt。示例使用 0.3.1。保持板型、分区和 NVS 兼容。在 ESP-IDF v5.5.2 中构建。测试需要 `tools/init.py` 创建独立测试身份，正式设备凭据不参与编译。
+1. 核对运行槽、待机和供电。使用比设备当前版本更高的三段数字版本，修改 version.txt。示例使用 0.3.1。保持板型、分区和 NVS 兼容。在 ESP-IDF v5.5.2 中构建。0.4.25 起旧工程先按 [README](../README.md#在-mac-或-windows-上开始) 重新生成 sdkconfig，使用项目构建目录下独立的 FatFs 组件，不修改 SDK。测试需要 `tools/init.py` 创建独立测试身份，正式设备凭据不参与编译。
 2. 做完下列本地验证，再决定是否发布。最后一行会实际下发更新。只对已授权的设备操作。
 
 ```sh
@@ -130,6 +133,8 @@ python -m esptool --chip esp32s3 image_info build/ai_speaker.bin
 python -m unittest discover -s tests -v
 cc -std=c11 -Wall -Wextra -Werror -I main tests/update_test.c main/update_policy.c -o build/update_test
 ./build/update_test
+cc -Wall -Wextra -Werror -Imain tests/ota_cache_test.c main/ota_cache.c -o build/ota_cache_test
+./build/ota_cache_test
 python tools/cloud_ops.py status
 python tools/cloud_ops.py publish 0.3.1
 ```
