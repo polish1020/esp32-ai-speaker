@@ -15,6 +15,8 @@ python3 -m tools.cloud_ops --private-ip logs -n 8
 
 - 正常待机约 30 秒上报一次，对话约 8 秒，试运行约 5 秒。事件时间为开机后毫秒，行首时间为 UTC。diag 中 wake、echo_skipped、gaps、dac_errors 和 touch_errors 用于检查唤醒、疑似回采、播放断流、音频写入和触摸错误。计数不能证明听感。
 - 仅在确需中止当前对话时使用 `python3 -m tools.cloud_ops --private-ip stop`。0.4.17 起同时限定开机标识与会话，20 秒失效，试运行时禁用。
+- 0.4.20 起，用 `python3 -m tools.cloud_ops --private-ip select agent` 切到 DSH，用 `python3 -m tools.cloud_ops --private-ip select local` 切回本地。仅支持已有配置。需独立运维服务同步更新 private_ops.py，并保留原始配对。仅在最近 45 秒有健康待机上报且试运行已确认时下发。指令使用配对签名，绑定开机标识、会话序号和目标，60 秒过期。打开设置或有对话时不会执行，切换及新对话会使旧指令失效。
+- 命令返回排队后检查新的 `logs -n 3`，确认 provider、diag.epoch 和状态。切到 DSH 前设备用已签名的临时语音入口做一次带配对认证的 WSS 握手。只验证连接，不创建对话、不上传音频，失败时保留原模式。若 60 秒后未切换，先核对当前状态、配对与临时入口，再决定是否重新下发。远程选择仅在内存中生效，重启恢复原设置，临时配置过期后在待机时恢复。现场主动切换仍按原规则保存。
 - 完成同板型构建和检查后，用 `python3 -m tools.cloud_ops --private-ip publish X.Y.Z` 发布更高版本。核对本地和服务器摘要。只在待机且音频健康时安装。0.4.18 起，设置页打开时推迟安装，同一镜像连续失败后分别等至少 1 分钟和 5 分钟，本次开机连续三次失败后停止重试。
 - 核对新版本、槽位、attempt、pending、afe 和实际功能，试运行健康满 20 秒后在 180 秒内执行 `python3 -m tools.cloud_ops --private-ip confirm BOOT_ID`。只在私人终端使用当次标识。再次读取状态确认 pending=false。超时会回滚，已尝试摘要不重复安装。用 `python3 -m tools.cloud_ops --private-ip withdraw` 撤销发布，无法取消已开始写入的升级。
 - 服务端仅检查独立的 `box-visit-ip.service` 和 `box-visit-deadline.timer`，管理程序为 `/opt/box-visit/private_ops.py`。截止时由 ECS 独立停服。安全组精确撤销任务在 Mac 上执行，需要登录会话、网络和有效 OAuth。到期后另行核实规则已删除。不要开放全网来源或改动现有站点。
