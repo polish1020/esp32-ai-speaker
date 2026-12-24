@@ -9,6 +9,11 @@ typedef struct {
 } voice_trace_t;
 extern voice_trace_t voice_trace;
 extern atomic_uint ui_max_ms;
+typedef struct {
+    uint32_t idle[2];
+    int64_t stamp;
+} cpu_sample_t;
+void cpu_sample(cpu_sample_t *previous, unsigned busy[2]);
 void ops_init(void);
 void ops_network(bool online);
 bool ops_selection_live(provider_t target);

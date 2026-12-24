@@ -65,6 +65,7 @@ static void touch_action(dial_action_t action, int value) {
     case DIAL_PROVIDER: e.kind = SELECT; e.value = next_provider(); break;
     case DIAL_VOLUME: e.kind = VOLUME_STEP; break;
     case DIAL_LIGHT: e.kind = LIGHT_STEP; break;
+    case DIAL_SWIPE: e.kind = STEP_FACE; break;
     }
     post(e);
 }
@@ -134,6 +135,15 @@ static void handle(speaker_event_t e) {
         local_tool_reply(&e, error, volume, brightness);
         break;
     }
+    case REWAKE:
+        // Retire the old epoch (including its pending farewell) before
+        // reconnecting silently. Never replay the name as a question.
+        if (session.phase != IDLE) {
+            ++keyword_breaks;
+            stop();
+            handle((speaker_event_t){.kind = WAKE});
+        }
+        break;
     case WAKE:
         if (session.phase != IDLE || dial_settings())
             break;
@@ -180,6 +190,18 @@ static void handle(speaker_event_t e) {
         if (set_level(e.kind, e.value))
             message("设置失败");
         break;
+    case SET_GUARD:
+        if (session.phase == IDLE && e.value != keyword_guard && save("guard", e.value))
+            keyword_guard = e.value;
+        break;
+    case STEP_FACE:
+    case SET_FACE: {
+        dial_face_t next = e.kind == STEP_FACE ?
+            ((int)dial_face() + DIAL_FACE_COUNT + e.value) % DIAL_FACE_COUNT : e.value;
+        if (session.phase == IDLE && next != dial_face() && save("face", next))
+            dial_set_face(next);
+        break;
+    }
     case SET_VOICE:
         if (e.value >= 0 && e.value < VOICE_COUNT && save("agentvoice", e.value)) {
             agent_voice = e.value;
@@ -332,6 +354,9 @@ void app_main(void) {
     nvs_get_u8(prefs, "vol", &volume);
     nvs_get_u8(prefs, "light", &brightness);
     nvs_get_u8(prefs, "service", &selected);
+    uint8_t guard;
+    if (nvs_get_u8(prefs, "guard", &guard) == ESP_OK && guard <= 1)
+        keyword_guard = guard;
     session.provider = selected <= LOCAL ? selected : DOUBAO;
     if (brightness < 5 || brightness > 100)
         brightness = 65;
@@ -346,6 +371,9 @@ void app_main(void) {
     LCD_Init();
     LVGL_Init();
     dial_init(touch_action);
+    uint8_t face;
+    if (nvs_get_u8(prefs, "face", &face) == ESP_OK && face < DIAL_FACE_COUNT)
+        dial_set_face(face);
     Set_Backlight(brightness);
     esp_audio_set_play_vol(volume);
     sd = mount_sd();

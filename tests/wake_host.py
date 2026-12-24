@@ -62,18 +62,21 @@ cases = r"""
 int main(void) {
     int16_t cache = 1, pcm = 0;
     afe_fetch_result_t f = {0, 2, 2, &cache, &pcm};
-    assert(!wake_detected(&f) && !calls && priority == AFE_PRIORITY);
+    assert(!wake_detected(&f, 0) && !calls && priority == AFE_PRIORITY);
     f.vad_state = VAD_SPEECH;
-    assert(wake_detected(&f) && calls == 1 && priority == AFE_PRIORITY);
-    assert(!wake_detected(&f) && calls == 2 && wake_vad == 1 && priority == AFE_PRIORITY);
+    assert(wake_detected(&f, 0) && calls == 1 && priority == AFE_PRIORITY);
+    assert(!wake_detected(&f, 0) && calls == 2 && wake_vad == 1 && priority == AFE_PRIORITY);
     in_speech = false;
     cache = 0; pcm = 1;
-    assert(wake_detected(&f) && calls == 4 && wake_vad == 2 && priority == AFE_PRIORITY);
+    assert(wake_detected(&f, 0) && calls == 4 && wake_vad == 2 && priority == AFE_PRIORITY);
     in_speech = false;
     cache = 2;
-    assert(!wake_detected(&f) && calls == 5 && live && priority == AFE_PRIORITY);
+    assert(!wake_detected(&f, 0) && calls == 5 && live && priority == AFE_PRIORITY);
+    in_speech = false;
+    // During playback use just this frame, not the previous question in cache.
+    assert(wake_detected(&f, 1) && calls == 6 && priority == AFE_PRIORITY);
     recognizer = NULL;
-    assert(!wake_detected(&f) && calls == 5 && priority == AFE_PRIORITY);
+    assert(!wake_detected(&f, 0) && calls == 6 && priority == AFE_PRIORITY);
 }
 """
 with tempfile.TemporaryDirectory() as tmp:
@@ -88,6 +91,7 @@ keyword = src[src.index("static bool keyword_audio("):src.index("static bool wak
 labels = src[src.index("enum { XIAODOU"):src.index("bool voice_xiaodou_wake(")]
 mn_stub = r"""
 #include <assert.h>
+#include <stdlib.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -96,12 +100,14 @@ typedef struct { int num, command_id[1]; float prob[1]; } esp_mn_results_t;
 static int16_t samples[512];
 static int chunk = 512, used, wake_candidates, wake_audio_ms, wake_compute_ms;
 static unsigned wake_phrase, wake_score, last_output_ms;
+static unsigned live, expected_gain = 16;
 static int model, *recognizer = &model;
 static esp_mn_results_t result;
 static int64_t now_ms(void) { static int t; return t += 18; }
 static esp_mn_state_t detect(int *r, int16_t *buf) {
-    assert(r == recognizer && buf[0] == 48 && buf[511] == 64);
-    assert(buf[1] == INT16_MIN && buf[2] == INT16_MAX);
+    assert(r == recognizer && buf[0] == 3*(int)expected_gain && buf[511] == 4*(int)expected_gain);
+    if (buf[1])
+        assert(buf[1] == INT16_MIN && buf[2] == INT16_MAX);
     return ESP_MN_STATE_DETECTED;
 }
 static esp_mn_results_t *results(int *r) { assert(r == recognizer); return &result; }
@@ -137,8 +143,18 @@ int main(void) {
     last_output_ms = (uint32_t)now_ms() - 1000;
     result = (esp_mn_results_t){1, {XIAODOU}, {0.223f}};
     assert(keyword_audio(raw, 512));
-    result = (esp_mn_results_t){1, {XIAODOU}, {0.199f}};
+    result = (esp_mn_results_t){1, {XIAODOU}, {0.169f}};
     assert(!keyword_audio(raw, 512));
+    raw[1] = raw[2] = 0;
+    raw[3] = 128;
+    expected_gain = 32;
+    result = (esp_mn_results_t){1, {XIAODOU}, {0.178f}};
+    assert(keyword_audio(raw, 512));
+    live = 1;
+    expected_gain = 16;
+    result = (esp_mn_results_t){1, {XIAODOU}, {0.178f}};
+    assert(!keyword_audio(raw, 512));
+    live = 0;
     last_output_ms = (uint32_t)now_ms();
     result = (esp_mn_results_t){1, {XIAODOU}, {0.223f}};
     assert(!keyword_audio(raw, 512));
@@ -150,3 +166,65 @@ with tempfile.TemporaryDirectory() as tmp:
                    input=mn_stub + labels + keyword + mn_cases, text=True, check=True)
     subprocess.run([exe], check=True)
 print("PASS: both wake IDs, unknown and empty results, chunk timing and scores")
+
+# Exercise complete AFE frames through the production uplink queue boundary.
+process = src[src.index("static void process("):src.index("void voice_init(")]
+guard = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <stdint.h>
+enum { SAMPLES=320, VOICE_READY, WAKE, REWAKE, VAD_SPEECH, AGENT, ESP_FAIL, LOCAL };
+typedef struct { uint32_t epoch; int16_t pcm[SAMPLES]; bool reference; } pcm_frame_t;
+typedef struct { int kind, value; uint32_t epoch, stream; } speaker_event_t;
+typedef struct { int ret_value, data_size, vad_state; int16_t *data; } afe_fetch_result_t;
+static unsigned live=4, stream_id=9, playing_stream=9, last_output_ms, active_provider=AGENT;
+static unsigned afe_peak, processed_samples, wake_hits, guarded_samples, dropped_frames;
+static unsigned queued_frames, backlog_max, ref_peak, hits;
+static int t, model, *recognizer=&model;
+static bool keyword_guard=true, in_speech;
+static struct { int speech; } voice_trace;
+#define control_updating() false
+#define vTaskDelay(x) ((void)0)
+#define ops_afe_tick() ((void)0)
+#define now_ms() (1000+t*20)
+#define uxQueueMessagesWaiting(q) 1
+#define xQueueReceive(q, f, w) abort()
+#define xQueueSend(q, f, w) enqueue(f)
+static afe_fetch_result_t *fetch_frame(void) {
+    static int16_t pcm[SAMPLES];
+    static afe_fetch_result_t f={.data_size=SAMPLES*2, .vad_state=VAD_SPEECH, .data=pcm};
+    t++;
+    if (t==31) { playing_stream=0; last_output_ms=now_ms(); }
+    if (t==44) { playing_stream=9; keyword_guard=false; }
+    if (t==45) { keyword_guard=true; active_provider=LOCAL; }
+    if (t==61) {
+        assert(hits==1 && guarded_samples==58*SAMPLES && queued_frames==34);
+        exit(0);
+    }
+    for(int i=0;i<SAMPLES;i++) f.data[i]=t;
+    return &f;
+}
+static bool enqueue(pcm_frame_t *p) {
+    assert(p->epoch==live);
+    for(int i=0;i<SAMPLES;i++) assert(p->pcm[i]==((t==43||t==44)?t:0));
+    return true;
+}
+static bool post(speaker_event_t e) {
+    if (e.kind==VOICE_READY) return true;
+    assert(e.kind==REWAKE && e.stream==9 && e.epoch==4 && t==17);
+    ++hits;
+    return true;
+}
+static bool wake_detected(afe_fetch_result_t *f, uint32_t epoch) {
+    assert(epoch==4 && (t<=30||t>=45));
+    return f->data[0]==17;
+}
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    exe = Path(tmp) / "guard"
+    subprocess.run(["cc", "-std=c11", "-x", "c", "-", "-o", exe],
+                   input=guard + process.replace("afe->fetch(engine)", "fetch_frame()")
+                   + "int main(void) { process(NULL); }", text=True, check=True)
+    subprocess.run([exe], check=True)
+print("PASS: guarded DSH and local playback, tail, name event and free interruption")

@@ -30,21 +30,20 @@ atomic_uint ui_max_ms;
 
 // Interval utilization, not a lifetime average. ESP timer and idle counters
 // wrap modulo 2^32. Discard the first sample and long gaps.
-static void utilization(unsigned busy[2]) {
+void cpu_sample(cpu_sample_t *previous, unsigned busy[2]) {
     busy[0] = busy[1] = 101;
 #if CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER && !CONFIG_FREERTOS_SMP && !CONFIG_FREERTOS_UNICORE
-    static uint32_t last[2];
-    static int64_t stamp;
+    int64_t stamp = previous->stamp;
     int64_t now = esp_timer_get_time();
     for (int core = 0; core < 2; ++core) {
         uint32_t idle = ulTaskGetIdleRunTimeCounterForCore(core);
-        if (stamp && now-stamp >= 1000000 && now-stamp < 120000000) {
-            uint64_t percent = ((uint64_t)(idle-last[core])*100 + (now-stamp)/2)/(now-stamp);
+        if (stamp && now-stamp >= 250000 && now-stamp < 120000000) {
+            uint64_t percent = ((uint64_t)(idle-previous->idle[core])*100 + (now-stamp)/2)/(now-stamp);
             busy[core] = percent < 100 ? 100 - percent : 0;
         }
-        last[core] = idle;
+        previous->idle[core] = idle;
     }
-    stamp = now;
+    previous->stamp = now;
 #endif
 }
 voice_trace_t voice_trace;
@@ -616,7 +615,8 @@ static bool heartbeat(state_t s) {
     bool ok;
     if (direct()) {
         unsigned cpu[2];
-        utilization(cpu);
+        static cpu_sample_t previous_cpu;
+        cpu_sample(&previous_cpu, cpu);
         int rssi = 0;
         if (esp_wifi_sta_get_rssi(&rssi) != ESP_OK || rssi > 0 || rssi < -127)
             rssi = 0;

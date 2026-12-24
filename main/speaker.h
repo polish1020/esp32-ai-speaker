@@ -31,8 +31,8 @@ typedef enum {
     LOCAL_READ,
     LOCAL_SET_VOLUME,
     LOCAL_SET_LIGHT,
-    VOLUME_STEP, LIGHT_STEP,
-    VOICE_READY
+    VOLUME_STEP, LIGHT_STEP, SET_FACE, STEP_FACE,
+    VOICE_READY, SET_GUARD, REWAKE
 } event_kind_t;
 typedef struct {
     event_kind_t kind;
@@ -53,6 +53,8 @@ void voice_standby(bool enable);
 extern atomic_uint wake_vad, wake_candidates, wake_hits;
 extern atomic_uint wake_audio_ms, wake_compute_ms;
 extern atomic_uint wake_phrase, wake_score;
+extern atomic_bool keyword_guard;
+extern atomic_uint guarded_samples, keyword_breaks;
 bool voice_xiaodou_wake(void);
 bool voice_start(uint32_t epoch, provider_t provider, bool keyword);
 bool cloud_configured(provider_t provider);

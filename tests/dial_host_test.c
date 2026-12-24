@@ -25,6 +25,12 @@ static void flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *buf) {
     lv_disp_flush_ready(drv);
 }
 static void action(dial_action_t op, int arg) {
+#ifndef CHECK_OLD_ABSOLUTE
+    if (op == DIAL_SWIPE) {
+        dial_set_face(((int)dial_face() + DIAL_FACE_COUNT + arg) % DIAL_FACE_COUNT);
+        return;
+    }
+#endif
     assert(op == DIAL_VOLUME);
     ++presses;
 #ifdef CHECK_OLD_ABSOLUTE
@@ -112,6 +118,33 @@ int main(void) {
 #ifndef CHECK_OLD_ABSOLUTE
     tap(180, 305);
     assert(!dial_settings());
+    for (int i = 0; i < DIAL_FACE_COUNT; ++i) {
+        assert((int)dial_face() == i);
+        dial_update(&state, &clock, true, value, 65);
+        advance();
+        assert(visible(i == FLIP ? "00" : "00:00"));
+        pixels = 0;
+        dial_update(&state, &clock, true, value, 65);
+        advance();
+        assert(!pixels);
+        clock.tm_min = 15;
+        dial_update(&state, &clock, true, value, 65);
+        advance();
+        assert(visible(i == FLIP ? "15" : "00:15"));
+        assert(pixels && pixels < 360*360/2);
+        memcpy(checkpoint, panel, sizeof panel);
+        lv_obj_invalidate(lv_scr_act());
+        advance();
+        assert(!memcmp(checkpoint, panel, sizeof panel));
+        clock.tm_min = 0;
+        tap(255,286);
+    }
+    assert(dial_face() == BEAN);
+    x = 85; y = 180; pressed = true; advance();
+    x = 248; advance(); pressed = false; advance();
+    assert(dial_face() == FLIP && !dial_settings());
+    tap(104,286);
+    assert(dial_face() == SUNSET);
     state.phase = LISTENING;
     dial_update(&state, &clock, true, value, 65);
     advance();
@@ -119,7 +152,7 @@ int main(void) {
         state.phase = i % 3 == 0 ? SPEAKING : LISTENING;
         state.working = i % 3 == 2;
         pixels = 0;
-        lv_tick_inc(100);
+        lv_tick_inc(200);
         dial_update(&state, &clock, true, value, 65);
         dial_meter(3300, 500);
         advance();

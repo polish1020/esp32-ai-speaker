@@ -244,6 +244,7 @@ enum { SAMPLE_LIMIT = 60 };
 typedef struct {
     uint32_t ms, drops, queue, disconnects, reason, moves, internal, psram, stack;
     uint32_t joined, final, pcm;
+    unsigned cpu[2], internal_free, overruns, gaps, wake_ms, face;
     int peaks[4], rssi;
     phase_t phase;
     bool online, tools;
@@ -253,6 +254,7 @@ typedef struct {
     bool paused;
     int peaks[4];
     sample_t rows[SAMPLE_LIMIT];
+    cpu_sample_t previous_cpu;
 } history_t;
 static history_t *history;
 static SemaphoreHandle_t history_lock;
@@ -270,7 +272,8 @@ static void sample(phase_t phase, bool online) {
         bool tools = device_tools_online();
         sample_t *last = &history->rows[(history->next + SAMPLE_LIMIT - 1) % SAMPLE_LIMIT];
         if (!history->count || ms - last->ms >= 2000 || last->online != online ||
-            last->phase != phase || last->tools != tools || last->disconnects != wifi_generation) {
+            last->phase != phase || last->tools != tools || last->disconnects != wifi_generation ||
+            last->face != dial_face()) {
             sample_t *row = &history->rows[history->next];
             *row = (sample_t){
                 .ms = ms, .phase = phase, .online = online, .tools = tools,
@@ -280,7 +283,10 @@ static void sample(phase_t phase, bool online) {
                 .psram = heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM),
                 .stack = uxTaskGetStackHighWaterMark(NULL),
                 .joined = voice_trace.joined, .final = voice_trace.final, .pcm = voice_trace.pcm,
+                .internal_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                .overruns = bsp_rx_overruns(), .gaps = tts_gaps, .wake_ms = wake_compute_ms, .face = dial_face(),
             };
+            cpu_sample(&history->previous_cpu, row->cpu);
             if (online && esp_wifi_sta_get_rssi(&row->rssi) != ESP_OK)
                 row->rssi = 0;
             memcpy(row->peaks, history->peaks, sizeof row->peaks);
@@ -300,10 +306,11 @@ void publish_status(const session_t *s, int vol, int light, bool sd, const char 
     ops_snapshot(s, pending, audio_ready);
     snprintf(snap.body, sizeof snap.body,
              "{\"board\":\"1.85C-BOX-V2\",\"version\":\"%s\",\"slot\":\"%s\","
-             "\"pending\":%s,\"ip\":\"%s\",\"volume\":%d,\"brightness\":%d,"
+             "\"pending\":%s,\"ip\":\"%s\",\"volume\":%d,\"brightness\":%d,\"face\":%u,"
              "\"audio_timing\":[%u,%u,%u,%u],\"tts\":[%u,%u,%u],\"wake_counts\":[%u,%u,%u],\"echo_skipped\":%u,\"flush_ms\":%u,\"touch\":[%u,%u,%u,%u],\"settings\":%s,"
              "\"wake_audio_ms\":%u,\"wake_compute_ms\":%u,"
              "\"wake_phrase\":%u,\"wake_score\":%u,"
+             "\"guard\":%u,\"guard_ms\":%u,\"keyword_breaks\":%u,"
              "\"mix\":[%u,%u,%u,%u,%u],"
              "\"flow\":[%u,%u,%u,%u,%u,%u,%u,%u,%u],"
              "\"local_counts\":[%u,%u,%u,%u],\"xiaodou_wake\":%s,"
@@ -312,13 +319,14 @@ void publish_status(const session_t *s, int vol, int light, bool sd, const char 
              "\"agent_voice\":%d,\"agent_configured\":%s,\"local_configured\":%s,\"working\":%s,\"afe\":%s,\"sd\":%s,\"heap\":%"
              "u,\"largest_internal\":%u,\"tools_online\":%s,\"uptime\":%u}",
              esp_app_get_description()->version, esp_ota_get_running_partition()->label,
-             pending ? "true" : "false", ip, vol, light,
+             pending ? "true" : "false", ip, vol, light, (unsigned)dial_face(),
              (unsigned)tts_preload_ms, (unsigned)dac_interval_ms, (unsigned)tts_tail_waits, (unsigned)dac_errors,
              (unsigned)tts_sessions, (unsigned)tts_cues, (unsigned)tts_gaps,
              (unsigned)wake_vad, (unsigned)wake_candidates, (unsigned)wake_hits,
              (unsigned)echo_skipped, (unsigned)full_flush_ms, (unsigned)touch_polls, (unsigned)touch_reports, (unsigned)touch_errors, dial_taps(), dial_settings() ? "true" : "false",
              (unsigned)wake_audio_ms, (unsigned)wake_compute_ms,
              (unsigned)wake_phrase, (unsigned)wake_score,
+             (unsigned)keyword_guard, (unsigned)guarded_samples/16, (unsigned)keyword_breaks,
              (unsigned)clip_frames, (unsigned)ref_overflows, (unsigned)atomic_exchange(&afe_peak, 0),
              (unsigned)voice_trace.speech, (unsigned)agent_wait_ms,
              (unsigned)now_ms(), (unsigned)captured_samples, (unsigned)processed_samples,
@@ -363,7 +371,7 @@ static esp_err_t diagnostics(httpd_req_t *r) {
     if (!authorized(r))
         return ESP_FAIL;
     history_t *copy = heap_caps_malloc(sizeof *copy, MALLOC_CAP_SPIRAM);
-    const size_t capacity = 16384;
+    const size_t capacity = 24576;
     char *body = heap_caps_malloc(capacity, MALLOC_CAP_SPIRAM);
     if (!body || !copy) {
         free(copy);
@@ -377,17 +385,19 @@ static esp_err_t diagnostics(httpd_req_t *r) {
         "{\"version\":\"%s\",\"reset\":%d,\"enabled\":%s,\"columns\":[\"ms\",\"online\",\"rssi\","
         "\"disconnects\",\"reason\",\"moves\",\"tools\",\"phase\",\"ref\",\"mic1\",\"unused\",\"mic2\","
         "\"drops\",\"queue_max\",\"internal_min\",\"psram_min\",\"ui_stack_min\","
-        "\"joined_ms\",\"final_ms\",\"pcm_ms\"],\"rows\":[",
+        "\"joined_ms\",\"final_ms\",\"pcm_ms\",\"cpu0\",\"cpu1\",\"internal_free\","
+        "\"rx_overruns\",\"tts_gaps\",\"wake_compute_ms\",\"face\"],\"rows\":[",
         esp_app_get_description()->version, esp_reset_reason(), copy->paused ? "false" : "true");
     for (unsigned i = 0; i < copy->count && used < capacity; i++) {
         sample_t *p = &copy->rows[(copy->next + SAMPLE_LIMIT - copy->count + i) % SAMPLE_LIMIT];
         used += snprintf(body + used, capacity - used,
-            "%s[%u,%d,%d,%u,%u,%u,%d,\"%s\",%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u]",
+            "%s[%u,%d,%d,%u,%u,%u,%d,\"%s\",%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u]",
             i ? "," : "", (unsigned)p->ms, p->online, p->rssi, (unsigned)p->disconnects,
             (unsigned)p->reason, (unsigned)p->moves, p->tools, phase_name(p->phase),
             p->peaks[0], p->peaks[1], p->peaks[2], p->peaks[3], (unsigned)p->drops,
             (unsigned)p->queue, (unsigned)p->internal, (unsigned)p->psram, (unsigned)p->stack,
-            (unsigned)p->joined, (unsigned)p->final, (unsigned)p->pcm);
+            (unsigned)p->joined, (unsigned)p->final, (unsigned)p->pcm,
+            p->cpu[0], p->cpu[1], p->internal_free, p->overruns, p->gaps, p->wake_ms, p->face);
     }
     free(copy);
     if (used > capacity - 2) {
@@ -485,6 +495,10 @@ static esp_err_t command(httpd_req_t *r) {
         ev.value = atoi(eq + 1);
         if (!strcmp(buf, "voice") && ev.value < VOICE_COUNT)
             ev.kind = SET_VOICE;
+        else if (!strcmp(buf, "face") && ev.value < DIAL_FACE_COUNT && !voice_busy)
+            ev.kind = SET_FACE;
+        else if (!strcmp(buf, "guard") && ev.value <= 1 && !voice_busy)
+            ev.kind = SET_GUARD;
         else if (!strcmp(buf, "volume"))
             ev.kind = VOLUME;
         else if (!strcmp(buf, "brightness") && ev.value >= 5)

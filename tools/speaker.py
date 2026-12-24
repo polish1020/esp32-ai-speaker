@@ -128,7 +128,7 @@ def provision(port, line):
 def valid_command(command):
     if command in ("stop", "doubao", "agent", "local", "tone", "confirm"):
         return True
-    if re.fullmatch(r"voice=[0-8]|diagnostics=[01]", command):
+    if re.fullmatch(r"voice=[0-8]|face=[0-3]|guard=[01]|diagnostics=[01]", command):
         return True
     match = re.fullmatch(r"(brightness|volume)=([0-9]{1,3})", command)
     return bool(
@@ -306,7 +306,8 @@ def main():
     elif args.action == "control":
         if not valid_command(args.command):
             parser.error(
-                "Expected tone, stop, doubao, agent, local, confirm, voice=0..8, volume=0..100 or brightness=5..100"
+                "Expected tone, stop, doubao, agent, local, confirm, face=0..3, guard=0..1, "
+                "voice=0..8, volume=0..100 or brightness=5..100"
             )
         print(dev.request("control", args.command.encode()))
     elif args.action == "ota":

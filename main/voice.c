@@ -30,6 +30,9 @@ atomic_uint tts_tail_waits, dac_interval_ms, dac_errors;
 atomic_uint clip_frames, ref_overflows, afe_peak, agent_wait_ms;
 atomic_uint captured_samples, processed_samples, queued_frames, read_errors;
 static atomic_uint last_output_ms;
+atomic_bool keyword_guard = true;
+atomic_uint guarded_samples, keyword_breaks;
+static atomic_uint playing_stream;
 static atomic_uint agent_ready;
 typedef enum { PCM24, CHIME, END, FAREWELL } audio_kind_t;
 typedef struct {
@@ -191,6 +194,7 @@ static void playback(void *arg) {
             for (int i = 0; i < 10 && b.id == stream_id; i++)
                 play(out, SAMPLES);
         } else if (b.epoch == live && b.id == stream_id && (b.type == END || b.type == FAREWELL)) {
+            playing_stream = 0;
             left = 0;
             if (starved)
                 ++tts_tail_waits;
@@ -238,6 +242,7 @@ static void playback(void *arg) {
                 previous_write = 0;
                 dac_interval_ms = 0;
                 streaming = true;
+                playing_stream = b.id;
             } else if (starved) {
                 ++tts_gaps;
                 starved = false;
@@ -322,10 +327,11 @@ static void capture(void *arg) {
             ++clip_frames;
         if (peaks[0] >= 4096)
             ++ref_overflows;
-        // Keep the average stable for an entire story. Only the greeting
-        // and brief answers need the near-speaker mix at the reference edge.
-        bool playing = live && active_provider == AGENT && brief_reply_stream == stream_id &&
-                       (uint32_t)now_ms() - last_output_ms < 120;
+        // Keep the mix stable through pauses in keyword-only playback.
+        // Free interruption retains the original short-reply policy.
+        bool playing = live && ((keyword_guard && playing_stream == stream_id) ||
+                       (active_provider == AGENT && brief_reply_stream == stream_id &&
+                        (uint32_t)now_ms() - last_output_ms < 120));
         for (int i = 0; i < n; i++) {
             int v = raw[i * 4] * 8;
             raw[i * 4] = v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : v;
@@ -373,18 +379,25 @@ static bool init_keyword(char *name) {
 static bool keyword_audio(const int16_t *pcm, int n) {
     while (n > 0) {
         int take = n < chunk - used ? n : chunk - used;
-        // Boost the quiet far-field signal only in the private wake buffer.
-        // Leave AEC, live upstream audio and playback reference untouched.
-        for (int i = 0; i < take; ++i) {
-            int v = pcm[i] * 16;
-            samples[used+i] = v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : v;
-        }
+        memcpy(samples + used, pcm, take * sizeof(*pcm));
         used += take;
         pcm += take;
         n -= take;
         if (used < chunk)
             continue;
         used = 0;
+        // Normalize quiet speech only in the private MultiNet buffer. Do
+        // not apply far-field gain to playback residuals or upstream audio.
+        bool quiet = !live && (uint32_t)now_ms() - last_output_ms >= 1000;
+        int peak = 0;
+        for (int i = 0; i < chunk; i++)
+            if (abs(samples[i]) > peak)
+                peak = abs(samples[i]);
+        int gain = quiet && peak < 256 ? 4096 / (peak < 86 ? 86 : peak) : 16;
+        for (int i = 0; i < chunk; i++) {
+            int v = samples[i] * gain;
+            samples[i] = v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : v;
+        }
         int64_t started = now_ms();
         esp_mn_state_t state = mn->detect(recognizer, samples);
         wake_compute_ms += (unsigned)(now_ms() - started);
@@ -399,8 +412,7 @@ static bool keyword_audio(const int16_t *pcm, int n) {
                 wake_score = (unsigned)(r->prob[0] * 1000);
                 // A recent loudspeaker tail can resemble the short name.
                 // Only accept quieter short candidates away from playback.
-                bool quiet = (uint32_t)now_ms() - last_output_ms >= 1000;
-                matched = r->prob[0] >= (id == XIAODOU ? (quiet ? 0.20f : 0.35f) : 0.10f);
+                matched = r->prob[0] >= (id == XIAODOU ? (quiet ? 0.17f : 0.35f) : 0.10f);
             }
             mn->clean(recognizer);
             if (matched)
@@ -411,7 +423,7 @@ static bool keyword_audio(const int16_t *pcm, int n) {
     return false;
 }
 
-static bool wake_detected(const afe_fetch_result_t *frame) {
+static bool wake_detected(const afe_fetch_result_t *frame, uint32_t epoch) {
     // App-only updates on older boards may still have just the WakeNet partition.
     if (!recognizer)
         return false;
@@ -429,10 +441,10 @@ static bool wake_detected(const afe_fetch_result_t *frame) {
         in_speech = true;
         used = 0;
         mn->clean(recognizer);
-        if (frame->vad_cache_size)
+        if (!epoch && frame->vad_cache_size)
             detected = keyword_audio(frame->vad_cache, frame->vad_cache_size / 2);
     }
-    if (!detected && !live)
+    if (!detected && live == epoch)
         detected = keyword_audio(frame->data, frame->data_size / 2);
     vTaskPrioritySet(NULL, AFE_PRIORITY);
     return detected;
@@ -442,6 +454,9 @@ static void process(void *arg) {
     pcm_frame_t frame = {0};
     int fill = 0;
     bool ready = false, active_speech = false;
+    uint32_t guarded = 0;
+    int silent_frames = 0;
+    int64_t next_frame = 0;
     for (;;) {
         if (control_updating()) {
             vTaskDelay(pdMS_TO_TICKS(20));
@@ -465,13 +480,47 @@ static void process(void *arg) {
             ready = post((speaker_event_t){.kind = VOICE_READY});
         uint32_t epoch = live;
         if (!epoch) {
+            if (guarded) {
+                guarded = 0;
+                in_speech = false;
+            }
             active_speech = false;
             fill = 0;
-            if (wake_detected(result) && !live && post((speaker_event_t){.kind = WAKE, .value = 1}))
+            silent_frames = 0;
+            next_frame = 0;
+            if (wake_detected(result, 0) && !live && post((speaker_event_t){.kind = WAKE, .value = 1}))
                 ++wake_hits;
             continue;
         }
-        in_speech = false;
+        // Keep the ASR clock running with silence throughout actual playback,
+        // including pauses between packets and the DAC/AFE tail. Only a local
+        // name match can start a fresh turn. Tag it with both generation IDs.
+        uint32_t stream = stream_id;
+        bool playing = playing_stream == stream;
+        bool mute = keyword_guard && recognizer &&
+                    (playing || (uint32_t)now_ms() - last_output_ms < 240);
+        if (!mute || guarded != stream) {
+            in_speech = false;
+            silent_frames = 0;
+            next_frame = 0;
+        }
+        guarded = mute ? stream : 0;
+        if (mute) {
+            guarded_samples += result->data_size / 2;
+            // Under sustained contention, catch up rather than recognizing
+            // stale samples while the AFE drops the next live utterance.
+            int64_t now = now_ms();
+            if (!next_frame || now < next_frame)
+                next_frame = now;
+            bool late = now - next_frame > 128;
+            next_frame += result->data_size / 32;
+            if (late) {
+                // Omit this frame, retaining the syllables on either side.
+                // Only a real speech boundary should clear the decoder.
+                next_frame = now;
+            } else if (playing && wake_detected(result, epoch))
+                post((speaker_event_t){.kind = REWAKE, .epoch = epoch, .stream = stream});
+        }
         bool speech = result->vad_state == VAD_SPEECH;
         if (speech && (!active_speech || frame.epoch != epoch))
             ++voice_trace.speech;
@@ -481,8 +530,13 @@ static void process(void *arg) {
             fill = 0;
         }
         for (int i = 0; i < result->data_size / 2; i++) {
-            frame.pcm[fill++] = result->data[i];
+            frame.pcm[fill++] = mute ? 0 : result->data[i];
             if (fill == SAMPLES) {
+                fill = 0;
+                // After the first 200 ms of silence, keep the DSH link alive
+                // at 10 Hz. Restore every 20 ms frame on the first live sample.
+                if (mute && active_provider == AGENT && ++silent_frames > 10 && silent_frames % 5)
+                    continue;
                 // BOX idle reference peaks below 10. Tag the frame before queueing.
                 frame.reference = ref_peak > 50;
                 if (!xQueueSend(upstream, &frame, 0)) {
@@ -495,7 +549,6 @@ static void process(void *arg) {
                 ++queued_frames;
                 if (depth > backlog_max)
                     backlog_max = depth;
-                fill = 0;
             }
         }
     }

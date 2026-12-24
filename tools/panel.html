@@ -36,6 +36,10 @@ a{color:#75e3c6}
 <br>
 <label for="volume" class="row">音量 <output id="vol"></output></label><input id="volume" type="range" min="0" max="100">
 <label for="brightness" class="row">亮度 <output id="light"></output></label><input id="brightness" type="range" min="5" max="100">
+<div id="standby" hidden>
+<label class="row">待机表盘<select id="face"><option>小豆</option><option>金针</option><option>落日</option><option>星轨</option></select></label>
+<label class="row">播报时打断<select id="guard"><option>自由插话</option><option>喊小豆打断</option></select></label>
+</div>
 <label class="row">小豆音色（下次对话生效）
 <select id="voice"><option>小何</option><option>Vivi</option><option>温柔小雅</option><option>甜美悦悦</option><option>少儿故事</option><option>阳光青年</option><option>温暖阿虎</option><option>玲玲姐姐</option><option>团子（默认）</option></select></label><br>
 <div class="row actions"><button class="primary" data-cmd="tone">播放测试音</button><button data-cmd="stop">结束对话</button><button data-cmd="doubao">豆包</button><button data-cmd="agent">云端小豆</button><button data-cmd="local" id="local">本地小豆</button></div>
@@ -64,6 +68,11 @@ async function poll(){
     const s=await r.json();
     set("platform",s.provider==="doubao"?"豆包 · SEEDUPLEX":s.provider==="local"?"本地小豆 · ESP-Claw":"云端小豆 · DSH");
     el("voice").disabled=s.provider==="local";
+    el("standby").hidden=s.face===undefined;
+    for(const key of ["face","guard"]){
+      el(key).disabled=s.state!=="Idle" || (key==="guard" && !s.xiaodou_wake);
+      if(document.activeElement!==el(key))el(key).selectedIndex=s[key];
+    }
     el("local").disabled=!s.local_configured;
     set("state",({Listening:"聆听中",Idle:"待机",Speaking:"播放中"})[s.state]||s.state);
     set("ip",s.ip);set("connection","● 已连接");
@@ -86,6 +95,10 @@ async function send(cmd){
   }catch{set("result","无法连接本机管理工具");}
 }
 el("voice").onchange=()=>send("voice="+el("voice").selectedIndex);
+for(const key of ["face","guard"])el(key).onchange=async()=>{
+  await send(key+"="+el(key).selectedIndex);
+  el(key).blur();
+};
 for(const button of document.querySelectorAll("button[data-cmd]"))button.onclick=()=>send(button.dataset.cmd);
 async function refresh(){
   const toggle=el("toggle"), history=el("history");
@@ -100,11 +113,13 @@ async function refresh(){
       const row=table.insertRow();
       for(const val of values)row.insertCell().textContent=val;
     };
-    add(["开机秒数","网络","信号 dBm","断开次数","原因码","工具","对话","丢帧","队列峰值"]);
+    add(["开机秒数","网络","信号 dBm","断开次数","原因码","工具","对话","丢帧","队列峰值","CPU 0","CPU 1","内部空闲 KiB"]);
+    const load=v=>v<=100?v+"%":"—";
     for(const row of d.rows.reverse()){
       const p=Object.fromEntries(d.columns.map((k,i)=>[k,row[i]]));
       add([(p.ms/1000).toFixed(1),p.online?"在线":"未连接",p.rssi||"—",p.disconnects,
-           p.reason||"—",p.tools?"已连接":"未连接",({Idle:"待机",Speaking:"播放",Listening:"聆听"})[p.phase],p.drops,p.queue_max]);
+           p.reason||"—",p.tools?"已连接":"未连接",({Idle:"待机",Speaking:"播放",Listening:"聆听"})[p.phase],p.drops,p.queue_max,
+           load(p.cpu0),load(p.cpu1),p.internal_free===undefined?"—":(p.internal_free/1024).toFixed(1)]);
     }
     set("summary",(d.enabled?"正在采集":"已暂停")+" · "+d.rows.length+" 条 · 启动原因码 "+d.reset);
     if(d.rows.length)history.append(table);
