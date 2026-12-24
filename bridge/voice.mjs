@@ -44,7 +44,7 @@ export function harness(path, question, handle, fail) {
   return { close, reply: (id, speech) => send({ id, speech }) }
 }
 
-export function conversation({ send, ask, speak, fail }) {
+export function conversation({ send, ask, speak, fail, lookaheadMs = 0 }) {
   let turn, prompt, audio, stopped = false, stream
   function cancelStream() {
     if (stream) { stream.cancelled = true; stream = undefined }
@@ -60,38 +60,71 @@ export function conversation({ send, ask, speak, fail }) {
   function done(id, progress, endSession) {
     send('response.output_audio.done', { response_id:id, progress, end_session:endSession })
   }
+  // One producer (the shared TTS transport) and one paced writer. Keep the
+  // extra lead on the server. A single abort signal cancels both on barge-in.
+  function playback() {
+    const ctrl = audio = new AbortController()
+    let end = 0, bytes = 0, tail = Promise.resolve()
+    const queue = []
+    function schedule(write, size = 0) {
+      bytes += size
+      const job = tail = tail.then(async () => {
+        if (!ctrl.signal.aborted) await write()
+      }).catch(e => {
+        if (!ctrl.signal.aborted) { ctrl.abort(); fail(e) }
+      }).finally(() => { bytes -= size; queue.shift() })
+      queue.push(job)
+    }
+    return {
+      signal:ctrl.signal,
+      caption(id, words) {
+        schedule(() => send('response.output_text.delta', { response_id:id, delta:words }))
+      },
+      async push(id, pcm) {
+        for (let p=0; p<pcm.length; p+=3840) {
+          const part = pcm.subarray(p,p+3840)
+          while (queue.length && (queue.length >= 64 || bytes + part.length > lookaheadMs * 48)) {
+            await queue[0]
+          }
+          if (ctrl.signal.aborted) return
+          schedule(async () => {
+            const wait = end - performance.now() - 160
+            if (wait > 0) await sleep(wait, undefined, {signal:ctrl.signal})
+            if (ctrl.signal.aborted) return
+            send('response.output_audio.delta', { response_id:id, delta:part.toString('base64') })
+            end = Math.max(end, performance.now()) + part.length / 48
+          }, part.length)
+        }
+      },
+      drain:() => tail,
+      get played() { return end > 0 }
+    }
+  }
   async function say(text, progress, batch, endSession = false) {
     if (stopped) return
     if (!batch) cancelStream()
-    const ctrl = audio = new AbortController()
+    const output = batch?.output ?? playback()
     const id = batch?.id ?? randomUUID()
     try {
       const words = clean(text)
       if (!words || words.length > 12000) throw new Error('ANSWER_SIZE')
-      send('response.output_text.delta', { response_id: id, delta: words })
-      let end = batch?.end ?? performance.now(), count = 0
-      for await (const pcm of speak(words, ctrl.signal)) {
-        // Limit prefetch to ~160 ms. Long stories must not fill the device queue.
-        for (let p = 0; p < pcm.length; p += 3840) {
-          const part = pcm.subarray(p, p + 3840)
-          const wait = end - performance.now() - 160
-          if (wait > 0) await sleep(wait, undefined, { signal: ctrl.signal })
-          if (ctrl.signal.aborted) return
-          send('response.output_audio.delta', { response_id: id, delta: part.toString('base64') })
-          end = Math.max(end, performance.now()) + part.length / 48
-          count += part.length
-        }
+      output.caption(id, words)
+      let count = 0
+      for await (const pcm of speak(words, output.signal)) {
+        await output.push(id, pcm)
+        if (output.signal.aborted) return
+        count += pcm.length
       }
       if (!count) throw new Error('EMPTY_TTS')
-      if (batch) batch.end = end
-      else if (!ctrl.signal.aborted) done(id, progress, endSession)
-    } catch (e) { if (!ctrl.signal.aborted) fail(e) }
+      if (!batch || !lookaheadMs) await output.drain()
+      if (!batch && !output.signal.aborted) done(id, progress, endSession)
+    } catch (e) { if (!output.signal.aborted) fail(e) }
   }
   // A final answer contains the whole text. Never replay the part already queued.
   function enqueue(fragment, final, endSession = false) {
     if (!stream) {
       cancelStream()
-      stream = { id: randomUUID(), prefix: '', chain: Promise.resolve() }
+      stream = { id: randomUUID(), prefix: '', chain: Promise.resolve(), output: playback() }
     }
     const batch = stream
     if (final && !fragment.startsWith(batch.prefix)) {
@@ -108,7 +141,9 @@ export function conversation({ send, ask, speak, fail }) {
         if (part.trim()) await say(part, false, batch)
       }
       if (final && !batch.cancelled && !stopped) {
-        if (!batch.end) return fail(new Error('EMPTY_TTS'))
+        await batch.output.drain()
+        if (batch.cancelled || stopped || batch.output.signal.aborted) return
+        if (!batch.output.played) return fail(new Error('EMPTY_TTS'))
         done(batch.id, false, endSession)
         if (stream === batch) stream = undefined
       }
@@ -291,7 +326,7 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
       ws.close(1011, code)
     }
     const chat = conversation({
-      send, fail, ask: (q, handler, error) => {
+      send, fail, lookaheadMs: lab ? 0 : 640, ask: (q, handler, error) => {
         // Re-establish a provider-idled connection while Harness is thinking.
         link?.warm().catch(()=>{})
         return dsh(path, q, handler, error)

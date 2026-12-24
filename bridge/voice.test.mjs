@@ -457,3 +457,75 @@ test('offline BOX greeting, five questions and goodbye produce seven replies des
   assert.deepEqual(endings, [false, false, false, false, false, false, true])
   chat.close()
 })
+
+test('BOX synthesizes the next phrase before the first drains, without flooding the device',async()=>{
+  const events=[], synthesis=[], fragments=[]
+  let feed
+  const chat=conversation({
+    lookaheadMs:640, fail:assert.fail,
+    ask(q,cb){feed=cb;return {close(){}}},
+    send(type,data){
+      if(type.endsWith('audio.delta')) fragments.push(Buffer.from(data.delta,'base64')[0])
+      if(type.endsWith('text.delta')) events.push(data.delta)
+      if(type.endsWith('audio.done')) events.push('done')
+    },
+    async *speak(text){
+      synthesis.push(text)
+      yield Buffer.alloc(text==='前段'?480*48:80*48,synthesis.length)
+    }
+  })
+  chat.heard('接着说',true,true)
+  feed({delta:'前段'})
+  feed({answer:'前段后段'})
+  await turn()
+  assert.deepEqual(synthesis,['前段','后段'])
+  assert.ok(fragments.length>0 && fragments.length<=3)
+  assert.deepEqual(events,['前段'])
+  await new Promise(resolve=>setTimeout(resolve,600))
+  assert.deepEqual(fragments,[1,1,1,1,1,1,2])
+  assert.deepEqual(events,['前段','后段','done'])
+  chat.close()
+})
+
+test('BOX interrupts queued PCM and captions, even after synthesis already finished',async()=>{
+  const seen=[]
+  let feed
+  const chat=conversation({
+    lookaheadMs:640, fail:assert.fail,
+    ask(q,cb){feed=cb;return {close(){}}},
+    send(type){seen.push(type)},
+    async *speak(){ yield Buffer.alloc(480*48) }
+  })
+  chat.heard('再见',true,true)
+  feed({delta:'前段'})
+  feed({answer:'前段后段'})
+  await turn()
+  chat.heard('等一等',false,true)
+  const count=seen.length
+  await new Promise(resolve=>setTimeout(resolve,300))
+  assert.equal(seen.length,count)
+  assert.ok(!seen.includes('response.output_audio.done'))
+  chat.close()
+})
+
+test('BOX long answers apply backpressure and stop synthesis when the client disconnects',async()=>{
+  let feed, generated=0, flushed=0, released=false
+  const chat=conversation({
+    lookaheadMs:640, fail:assert.fail,
+    ask(q,cb){feed=cb;return {close(){}}},
+    send(type){if(type.endsWith('audio.delta')) flushed++},
+    async *speak(){
+      try {
+        while (generated<1000) {generated++;yield Buffer.alloc(3840)}
+      } finally {released=true}
+    }
+  })
+  chat.heard('讲故事',true,true)
+  feed({delta:'第一段'})
+  await turn()
+  assert.ok(flushed>0 && generated>flushed)
+  assert.ok(generated-flushed<=9) // 640 ms of 80 ms chunks, plus one being pushed
+  chat.close()
+  await turn()
+  assert.equal(released,true)
+})
