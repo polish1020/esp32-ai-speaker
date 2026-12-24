@@ -306,7 +306,9 @@ static bool init_keyword(char *name) {
         esp_mn_commands_add(HELLO_XIAODOU, "ni hao xiao dou") != ESP_OK ||
         esp_mn_commands_update())
         return false;
-    mn->set_det_threshold(recognizer, 0.35f);
+    // The four-syllable command scored 0.11–0.28 through the BOX microphones.
+    // Collect both labels, then keep the stricter gate on the short command.
+    mn->set_det_threshold(recognizer, 0.10f);
     return true;
 }
 
@@ -333,10 +335,11 @@ static bool keyword_audio(const int16_t *pcm, int n) {
             esp_mn_results_t *r = mn->get_results(recognizer);
             ++wake_candidates;
             int id = r && r->num ? r->command_id[0] : 0;
-            bool matched = id == XIAODOU || id == HELLO_XIAODOU;
-            if (matched) {
+            bool matched = false;
+            if (id == XIAODOU || id == HELLO_XIAODOU) {
                 wake_phrase = id;
                 wake_score = (unsigned)(r->prob[0] * 1000);
+                matched = r->prob[0] >= (id == XIAODOU ? 0.35f : 0.10f);
             }
             mn->clean(recognizer);
             if (matched)
@@ -430,12 +433,13 @@ void voice_init(void) {
     gpio_reset_pin(GPIO_NUM_15);
     gpio_set_direction(GPIO_NUM_15, GPIO_MODE_OUTPUT);
     gpio_set_level(GPIO_NUM_15, 0);
-    // First 400 ms after activation plus connection setup (up to 4s).
+    // Cover the 12 s session.create deadline even on a cold TLS connection.
+    enum { UPSTREAM_FRAMES = 12000 / 20 };
     // Never replay idle microphone data or audio captured for another provider.
     static StaticQueue_t frames;
-    uint8_t *storage = heap_caps_malloc(200 * sizeof(pcm_frame_t), MALLOC_CAP_SPIRAM);
+    uint8_t *storage = heap_caps_malloc(UPSTREAM_FRAMES * sizeof(pcm_frame_t), MALLOC_CAP_SPIRAM);
     assert(storage);
-    upstream = xQueueCreateStatic(200, sizeof(pcm_frame_t), storage, &frames);
+    upstream = xQueueCreateStatic(UPSTREAM_FRAMES, sizeof(pcm_frame_t), storage, &frames);
     output = xQueueCreate(64, sizeof(packet_t));
     assert(upstream && output);
     BaseType_t task = xTaskCreate(playback, "play", 5120, NULL, 13, NULL);

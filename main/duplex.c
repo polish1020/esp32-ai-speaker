@@ -337,7 +337,8 @@ static uint32_t run_session(uint32_t epoch) {
                                   sizeof frame.pcm))
             break;
         encoded[len] = 0;
-        snprintf(msg, sizeof msg, "{\"type\":\"input_audio_buffer.append\",\"audio\":\"%s\"}", encoded);
+        snprintf(msg, sizeof msg, "{\"type\":\"input_audio_buffer.append\",\"audio\":\"%s\"%s}", encoded,
+                 !agent ? "" : frame.reference ? ",\"reference\":true" : ",\"reference\":false");
         int64_t wait = pace.next - now_ms();
         if (wait > 0)
             vTaskDelay(pdMS_TO_TICKS(wait));

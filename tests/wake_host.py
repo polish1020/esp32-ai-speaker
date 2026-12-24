@@ -98,6 +98,14 @@ int main(void) {
         assert(!used && wake_candidates == id && wake_audio_ms == 32 * id);
         assert(wake_compute_ms == 18 * id);
     }
+    result = (esp_mn_results_t){1, {HELLO_XIAODOU}, {0.114f}};
+    assert(keyword_audio(raw, 512));
+    result = (esp_mn_results_t){1, {HELLO_XIAODOU}, {0.099f}};
+    assert(!keyword_audio(raw, 512));
+    result = (esp_mn_results_t){1, {XIAODOU}, {0.276f}};
+    assert(!keyword_audio(raw, 512));
+    result = (esp_mn_results_t){1, {XIAODOU}, {0.35f}};
+    assert(keyword_audio(raw, 512));
 }
 """
 with tempfile.TemporaryDirectory() as tmp:
