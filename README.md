@@ -40,7 +40,7 @@ idf.py build
 python -m unittest discover -s tests -v
 ```
 
-**从旧版本升级构建环境**　0.4.25 启用 exFAT。已有工程先备份根目录的 `sdkconfig` 到仓库外并移走原文件，保留 `.local/`。用 ESP-IDF 5.5.2 运行 `idf.py reconfigure build`，让新版 `sdkconfig.defaults` 生效。自定义配置请核对差异后再合入。也可用独立目录 `idf.py -B build-sd -D SDKCONFIG="$PWD/build-sd/sdkconfig" reconfigure build`（Bash），注意发布工具默认读取 `build/`，不能将旧产物当成新版本。更新已配对设备见[预编译升级](docs/OPERATIONS.md#用已编译的-0425-做局域网升级)。
+**从旧版本升级构建环境**　0.4.25 启用 exFAT。0.4.26 要求 WebSocket 客户端使用 PSRAM 栈和缓冲，沿用仓库锁定的 esp_websocket_client 1.9.0。已有工程先备份根目录的 `sdkconfig` 到仓库外并移走原文件，保留 `.local/`。用 ESP-IDF 5.5.2 运行 `idf.py reconfigure build`，让新版 `sdkconfig.defaults` 生效。自定义配置请核对差异后再合入。也可用独立目录 `idf.py -B build-ws -D SDKCONFIG="$PWD/build-ws/sdkconfig" reconfigure build`（Bash），注意发布工具默认读取 `build/`，不能将旧产物当成新版本。已配对设备先读[交接](docs/HANDOFF.md)。本台 V2 已完成[一次性过渡升级](rescue/README.md)，后续只用常规 OTA。
 
 第一次构建需要联网下载组件和语音模型。目标芯片和默认配置在项目中指定。测试使用本机模拟 HTTPS 设备和刚编译的镜像，无需音箱和云端密钥。
 
