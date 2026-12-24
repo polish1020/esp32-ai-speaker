@@ -2,6 +2,7 @@
 
 #include "string.h"
 #include "bsp_board.h"
+#include <stdatomic.h>
 
 
 
@@ -32,6 +33,18 @@ static int s_bits_per_chan = 16;
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
 static i2s_chan_handle_t                tx_handle = NULL;        // I2S tx channel handler
 static i2s_chan_handle_t                rx_handle = NULL;        // I2S rx channel handler
+static atomic_uint rx_overruns;
+
+static bool IRAM_ATTR rx_overrun(i2s_chan_handle_t channel, i2s_event_data_t *data, void *ctx)
+{
+    atomic_fetch_add_explicit(&rx_overruns, 1, memory_order_relaxed);
+    return false;
+}
+
+unsigned bsp_rx_overruns(void)
+{
+    return atomic_load_explicit(&rx_overruns, memory_order_relaxed);
+}
 #endif
 static audio_codec_data_if_t *record_data_if = NULL;
 static audio_codec_ctrl_if_t *record_ctrl_if = NULL;
@@ -278,12 +291,17 @@ static esp_err_t bsp_i2s_init(i2s_port_t i2s_num, uint32_t sample_rate, int chan
     }
 
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(i2s_num, I2S_ROLE_MASTER);
+    // Four 16 ms DMA blocks per 1024-sample feed. IDF may discard a
+    // partially consumed block when the RX queue approaches capacity.
+    chan_cfg.dma_frame_num = 256;
     // TX stays clocked for capture. Send silence instead of looping the last DMA buffer.
     chan_cfg.auto_clear_after_cb = true;
     ret_val |= i2s_new_channel(&chan_cfg, &tx_handle, &rx_handle);
     i2s_std_config_t std_cfg = I2S_CONFIG_DEFAULT(sample_rate, channel_fmt, bits_per_chan);
     ret_val |= i2s_channel_init_std_mode(tx_handle, &std_cfg);
     ret_val |= i2s_channel_init_std_mode(rx_handle, &std_cfg);
+    const i2s_event_callbacks_t callbacks = {.on_recv_q_ovf = rx_overrun};
+    ret_val |= i2s_channel_register_event_callback(rx_handle, &callbacks, NULL);
     ret_val |= i2s_channel_enable(tx_handle);
     ret_val |= i2s_channel_enable(rx_handle);
 #else

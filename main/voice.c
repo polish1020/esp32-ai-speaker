@@ -27,6 +27,7 @@ static QueueHandle_t output;
 static atomic_uint stream_id = 1;
 atomic_uint tts_tail_waits, dac_interval_ms, dac_errors;
 atomic_uint clip_frames, ref_overflows, afe_peak, agent_wait_ms;
+atomic_uint captured_samples, processed_samples, queued_frames, read_errors;
 static atomic_uint last_output_ms;
 static atomic_uint agent_ready;
 typedef enum { PCM24, CHIME, END, FAREWELL } audio_kind_t;
@@ -282,10 +283,12 @@ static void capture(void *arg) {
             continue;
         }
         if (esp_get_feed_data(true, raw, bytes) != ESP_OK) {
+            ++read_errors;
             vTaskDelay(pdMS_TO_TICKS(30));
             continue;
         }
         int peaks[4] = {0};
+        captured_samples += n;
         // BSP returns RMNM: playback reference, mic 1, unused, mic 2.
         for (int i = 0; i < n; i++) {
             for (int ch = 0; ch < 4; ++ch) {
@@ -304,10 +307,12 @@ static void capture(void *arg) {
             ++clip_frames;
         if (peaks[0] >= 4096)
             ++ref_overflows;
-        // Scale only the quiet analog reference, after sampling the raw meters.
+        // Keep both raw meters, but run one high-performance echo canceller
+        // on their equal-weight mix. A second canceller starves RX during TLS.
         for (int i = 0; i < n; i++) {
             int v = raw[i * 4] * 8;
             raw[i * 4] = v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : v;
+            raw[i * 4 + 1] = (raw[i * 4 + 1] + raw[i * 4 + 3]) / 2;
         }
         afe->feed(engine, raw);
         // Under TLS load a full DMA queue can keep both reads and feed nonblocking.
@@ -429,6 +434,7 @@ static void process(void *arg) {
         if (!result || result->ret_value == ESP_FAIL || !result->data)
             continue;
         ops_afe_tick();
+        processed_samples += result->data_size / 2;
         unsigned peak = 0;
         for (int i = 0; i < result->data_size / 2; i++) {
             unsigned v = abs(result->data[i]);
@@ -469,6 +475,7 @@ static void process(void *arg) {
                     xQueueSend(upstream, &frame, 0);
                 }
                 unsigned depth = uxQueueMessagesWaiting(upstream);
+                ++queued_frames;
                 if (depth > backlog_max)
                     backlog_max = depth;
                 fill = 0;
@@ -498,7 +505,8 @@ void voice_init(void) {
         ESP_LOGE("voice", "No speech models");
         return;
     }
-    afe_config_t *cfg = afe_config_init(esp_get_input_format(), models, AFE_TYPE_SR, AFE_MODE_LOW_COST);
+    // Capture still provides all four slots. Feed uses reference and the mix.
+    afe_config_t *cfg = afe_config_init("RMNN", models, AFE_TYPE_SR, AFE_MODE_LOW_COST);
     if (!cfg)
         return;
     cfg->aec_init = true;

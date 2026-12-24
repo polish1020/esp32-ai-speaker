@@ -59,6 +59,8 @@ bool cloud_configured(provider_t provider);
 bool agent_visit_probe(void);
 extern atomic_int channel_peak[4], agent_voice;
 extern atomic_uint clip_frames, ref_overflows, afe_peak, agent_wait_ms;
+extern atomic_uint captured_samples, processed_samples, queued_frames, sent_frames;
+extern atomic_uint read_errors, send_max_ms, send_errors;
 #define VOICE_COUNT 9
 extern atomic_uint dropped_frames, interruptions, backlog_max;
 void voice_stop(void);

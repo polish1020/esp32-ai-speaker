@@ -5,6 +5,7 @@
 #include "dial.h"
 extern atomic_uint touch_polls, touch_reports, touch_errors, full_flush_ms;
 #include "device_tools.h"
+#include "bsp_board.h"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_system.h"
@@ -31,7 +32,7 @@ static identity_t identity;
 static atomic_bool updating, voice_busy;
 static QueueHandle_t status_q;
 typedef struct {
-    char body[1280];
+    char body[1536];
 } snapshot_t;
 static atomic_bool pending, audio_ready;
 static int64_t rollback_at;
@@ -304,6 +305,7 @@ void publish_status(const session_t *s, int vol, int light, bool sd, const char 
              "\"wake_audio_ms\":%u,\"wake_compute_ms\":%u,"
              "\"wake_phrase\":%u,\"wake_score\":%u,"
              "\"mix\":[%u,%u,%u,%u,%u],"
+             "\"flow\":[%u,%u,%u,%u,%u,%u,%u,%u,%u],"
              "\"local_counts\":[%u,%u,%u,%u],\"xiaodou_wake\":%s,"
              "\"provider\":\"%s\",\"state\":\"%s\",\"mic_peak\":%d,\"ref_peak\":%d,"
              "\"channels\":[%d,%d,%d,%d],\"dropped\":%u,\"max_queue\":%u,\"asr_starts\":%u,"
@@ -319,6 +321,9 @@ void publish_status(const session_t *s, int vol, int light, bool sd, const char 
              (unsigned)wake_phrase, (unsigned)wake_score,
              (unsigned)clip_frames, (unsigned)ref_overflows, (unsigned)atomic_exchange(&afe_peak, 0),
              (unsigned)voice_trace.speech, (unsigned)agent_wait_ms,
+             (unsigned)now_ms(), (unsigned)captured_samples, (unsigned)processed_samples,
+             (unsigned)queued_frames, (unsigned)sent_frames, (unsigned)read_errors,
+             (unsigned)send_max_ms, (unsigned)send_errors, bsp_rx_overruns(),
              (unsigned)local_asr, (unsigned)local_models, (unsigned)local_tools, (unsigned)local_spoken,
              voice_xiaodou_wake() ? "true" : "false", provider_name(s->provider),
              phase_name(s->phase), (int)mic_peak, (int)ref_peak, (int)channel_peak[0],

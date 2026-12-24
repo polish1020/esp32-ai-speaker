@@ -25,6 +25,7 @@ static char header[224], agent_header[128], agent_url[180];
 static const char *failure_reason;
 static atomic_bool joined, failed, standby_requested, standby_ack;
 static atomic_uint socket_epoch;
+atomic_uint sent_frames, send_max_ms, send_errors;
 static SemaphoreHandle_t wake_worker;
 void duplex_notify(void) { xSemaphoreGive(wake_worker); }
 
@@ -347,8 +348,17 @@ static uint32_t run_session(uint32_t epoch) {
         if (wait > 0)
             vTaskDelay(pdMS_TO_TICKS(wait));
         int64_t started = now_ms();
-        if (live != epoch || !send_text(ws, msg))
+        if (live != epoch)
             break;
+        bool ok = send_text(ws, msg);
+        unsigned elapsed = now_ms() - started;
+        if (elapsed > send_max_ms)
+            send_max_ms = elapsed;
+        if (!ok) {
+            ++send_errors;
+            break;
+        }
+        ++sent_frames;
         unsigned queued = uxQueueMessagesWaiting(upstream);
         if (agent)
             uplink_sent(&pace, started, queued);
