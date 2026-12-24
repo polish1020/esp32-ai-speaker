@@ -5,6 +5,12 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 src = (root / "main/control.c").read_text()
+# Provisioning stores the SSID and restarts. Every station start applies
+# this same configuration before esp_wifi_start triggers the first connect.
+begin = src.index("wifi_config_t cfg =")
+end = src.index("nvs_close(h);", begin)
+assert src.index("esp_wifi_set_config(") < src.index("esp_wifi_start()")
+startup = src[begin:end]
 poll = src[src.index("static bool scan_allowed("):src.index("// USB-only provisioning.")]
 stubs = r'''
 #include "mesh.h"
@@ -13,6 +19,34 @@ stubs = r'''
 #include <stdio.h>
 #include <string.h>
 enum { ESP_OK, WIFI_SCAN_TYPE_ACTIVE };
+enum { WIFI_IF_STA, WIFI_ALL_CHANNEL_SCAN, WIFI_AUTH_WPA2_PSK };
+enum { WIFI_CONNECT_AP_BY_SIGNAL = 0 };
+typedef struct {
+    struct {
+        unsigned char ssid[32], password[64];
+        int scan_method, sort_method, bssid_set, channel;
+        struct {int authmode;} threshold;
+    } sta;
+} wifi_config_t;
+static wifi_config_t applied;
+static bool configured;
+static int nvs_get_str(int h, const char *name, char *out, size_t *size) {
+    if (!h) return -1;
+    const char *value = !strcmp(name,"ssid") ? "home" : "test-password";
+    assert(*size >= strlen(value)+1);
+    *size = strlen(value)+1;
+    memcpy(out, value, *size);
+    return ESP_OK;
+}
+static int esp_wifi_set_config(int iface, wifi_config_t *cfg) {
+    assert(iface == WIFI_IF_STA);
+    applied = *cfg;
+    return ESP_OK;
+}
+#define ESP_ERROR_CHECK(call) assert((call) == ESP_OK)
+static void start_station(int h) {
+''' + startup + r'''
+}
 typedef struct { unsigned char ssid[33], bssid[6]; int authmode, rssi; } wifi_ap_record_t;
 typedef struct {
     unsigned char *ssid;
@@ -67,6 +101,14 @@ static void reset(int scenario) {
 main = r'''
 static void samples(int n) {while(n--){mesh_poll();clock_ms+=5000;}}
 int main(void) {
+    start_station(0); assert(!configured);
+    start_station(1); assert(configured && !scans);
+    assert(!strcmp((char *)applied.sta.ssid,"home"));
+    assert(applied.sta.scan_method == WIFI_ALL_CHANNEL_SCAN);
+    assert(applied.sta.sort_method == WIFI_CONNECT_AP_BY_SIGNAL);
+    assert(!applied.sta.bssid_set && !applied.sta.channel);
+    assert(applied.sta.threshold.authmode == WIFI_AUTH_WPA2_PSK);
+    puts("Boot: rank all channels by signal without pinning channel or BSSID");
     reset(NORMAL); samples(4); assert(!scans);
     strength=-48; samples(1); strength=-80; samples(4); assert(!scans);
     samples(1); assert(scans==1 && clears==1 && disconnects==1 && mesh_moves()==1);
