@@ -51,6 +51,15 @@ bool update_manifest(char *out, size_t cap, const char *v, const char *current, 
     return n > 0 && (size_t)n < cap;
 }
 
+bool reboot_message(char *out, size_t cap, const char *boot, uint32_t epoch,
+                    int64_t expires, int64_t now) {
+    if (!boot || strlen(boot) != 16 || strspn(boot, "0123456789abcdef") != 16 ||
+        now < 1704067200 || expires <= now || expires > now + 62)
+        return false;
+    int n = snprintf(out, cap, "box-reboot-v1 %s %" PRIu32 " %" PRId64, boot, epoch, expires);
+    return n > 0 && (size_t)n < cap;
+}
+
 bool selection_message(char *out, size_t cap, const char *boot, uint32_t epoch,
                        const char *target, int64_t expires, int64_t now) {
     if (!target || (strcmp(target, "agent") && strcmp(target, "local")) ||

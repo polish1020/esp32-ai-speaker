@@ -1,5 +1,49 @@
 # BOX V2 远程 OTA 与云端日志
 
+## 直连更新和重启验收
+
+适用于已配对的微雪 1.85C-BOX V2。电脑和音箱在同一局域网。保留仓库原有的 `.local/device.crt` 和 `.local/token`。使用 Python 3.10 或以上。把下方 IP 改成当前设备地址。预编译文件只包含应用，不能作为整片 Flash 镜像使用。
+
+```sh
+IP=192.0.2.1
+python3 tools/speaker.py status "$IP"
+python3 tools/speaker.py ota "$IP" --image "$HOME/Downloads/Xiaodou-BOX-V2-0.4.34.bin" --sha256 02897042f2f151d57867b494137563d9e60bdfd02d31a271a61789407e09112b
+```
+
+安装前确认板型、旧版本、Idle 和 pending=false。也可按[局域网更新](OPERATIONS.md#无线更新)在本机重新构建并使用自己的构建产物，以上摘要只对应本次预编译文件。新版本启动后 180 秒内查看新槽、版本、触摸、麦克风和声音，必要时更新 IP。健康后才确认，否则让设备回滚。
+
+```sh
+python3 tools/speaker.py status "$IP"
+python3 tools/speaker.py control "$IP" tone
+# 确认 0.4.34、AFE 就绪、屏幕和声学功能正常后执行
+python3 tools/speaker.py control "$IP" confirm
+python3 tools/speaker.py status "$IP"
+```
+
+确认 pending=false。如启动回到本地模式且已配置云端小豆，可在屏幕切换或使用 `python3 tools/speaker.py control "$IP" agent` 保存选择。临时云端选择只在当次开机有效。原升级监测仅针对 0.4.31，收到其他槽位或版本可能退出并撤销旧清单，不会替本次安装确认。以本地 status 和新上报为准。
+
+### 云端重启
+
+使用已有 Workbench 登录和 BOX_INSTANCE。仅当正在使用临时 IP 管理时才带 `--private-ip`。正式域名恢复后去掉此选项，使用同一条正在上报的通道查询。新设备首次升级前需同步更新正式入口 ops.py 和独立入口的 ops.py、private_ops.py。旧版没有此能力。
+
+```sh
+python3 -m tools.cloud_ops --private-ip status
+python3 -m tools.cloud_ops --private-ip reboot
+python3 -m tools.cloud_ops --private-ip reboot-status
+python3 -m tools.cloud_ops --private-ip status
+```
+
+- 必须有最近 45 秒内的已确认 0.4.34 或更高版本待机上报。管理端签名绑定开机标识、会话序号和 60 秒有效期。仅经设备下一次主动上报取回。无需新增公网端口，不向模型或语音工具开放。
+- 对话中、设置页、升级写入、网络切换、未确认试运行时不会执行。SD 预取只在两轮之间处理。新会话或重启使原命令失效。网络断开时无法执行，命令过期后不会在恢复联网时补执行。
+- Queued 仅表示排队。reboot-status 对比请求和最新上报的开机标识。核对时间、uptime、reset、pending、provider、afe 和版本。boot 变化本身不能排除人为断电。该命令不清除配对或 SD 卡，重启后自动读回持久化偏好。
+- 主机回归测试可使用 ESP-IDF 5.5.2 源码中的 cJSON 和 Mbed TLS。先加载 IDF 环境，再用系统主机编译器运行下列命令。
+
+```sh
+cmake -S "$IDF_PATH/components/mbedtls/mbedtls" -B .local/mbed-host -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF
+cmake --build .local/mbed-host --target mbedcrypto
+PYTHONPATH=. python3 tests/reboot_host.py .local/mbed-host/library/libmbedcrypto.a
+```
+
 ## 微雪独立 IP 运维窗口
 
 北京时间 2026-12-25 21:00 前，本台 BOX V2 已启用。音箱只需独立 USB 供电和原家庭 Wi-Fi，Mac 可以离家，旧 Mac 诊断中继已停止。家庭宽带公网出口变化会导致安全组的单一来源规则失效。先看设备最新上报时间，不能只看数据库中最后一条状态。

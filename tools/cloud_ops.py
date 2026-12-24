@@ -92,6 +92,8 @@ def main():
     parser.add_argument("--instance", default=os.getenv("BOX_INSTANCE"))
     parser.add_argument("--private-ip", action="store_true", help="Use the temporary BOX service")
     sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("reboot", help="Request one idle reboot on BOX 0.4.34+")
+    sub.add_parser("reboot-status", help="Compare the latest boot with the reboot request")
     sub.add_parser("stop")
     sub.add_parser("select").add_argument("provider", choices=("agent", "local"))
     sub.add_parser("status")

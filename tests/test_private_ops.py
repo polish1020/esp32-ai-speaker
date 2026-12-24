@@ -70,6 +70,44 @@ class PrivateOpsTest(unittest.TestCase):
         visit.transfer(client, self.key)
         return json.loads(client.output) if client.output else None
 
+    def test_signed_reboot_only_for_current_idle_boot_and_generation(self):
+        ops = visit.ops
+        r = dict(sample(), version="0.4.34", diag=dict(self.diag, epoch=0))
+        keys = self.root / "private"
+        keys.mkdir()
+        with patch.object(ops, "CONFIG", keys):
+            ops.init()
+        self.assertFalse((self.root / "sign.pem").exists())
+        for fields in (dict(version="0.4.28"), dict(pending=True), dict(state="Speaking")):
+            self.report(dict(r, **fields))
+            with self.assertRaises(ValueError):
+                ops.queue_reboot(keys)
+        with patch("time.time", return_value=2000000000):
+            self.report(r)
+            self.assertIn("Queued", ops.queue_reboot(keys))
+            cmd = self.report(r)
+            self.assertEqual(cmd["reboot"], r["boot"])
+            self.assertEqual(cmd["expires"], 2000000060)
+            self.assertEqual(cmd["epoch"], 0)
+            sig = keys / "verify.sig"
+            sig.write_bytes(bytes.fromhex(cmd["sig"]))
+            pub = keys / "public.pem"
+            pub.write_bytes(ops.openssl("pkey", "-in", keys / "sign.pem", "-pubout"))
+            self.assertIn(b"Verified OK", ops.openssl(
+                "dgst", "-sha256", "-verify", pub, "-signature", sig,
+                data=b"box-reboot-v1 0123456789abcdef 0 2000000060"))
+            for fields in (dict(pending=True), dict(state="Listening"), dict(version="0.4.28"),
+                           dict(diag=dict(self.diag, epoch=1))):
+                self.assertEqual(self.report(dict(r, **fields)), {})
+            self.assertIn("no longer valid", ops.reboot_status())
+            self.assertEqual(self.report(dict(r, boot="a"*16, reset=3)), {})
+            self.assertIn("Boot changed", ops.reboot_status())
+        with patch("time.time", return_value=2000000060):
+            with self.assertRaises(ValueError):
+                ops.queue_reboot(keys)
+            self.assertEqual(self.report(r), {})
+            self.assertIn("Expired", ops.reboot_status())
+
     def test_voice_destination_requires_separate_signature(self):
         visit.ops.init()
         pub = visit.ops.openssl("pkey", "-in", self.root / "sign.pem", "-pubout")

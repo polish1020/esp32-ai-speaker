@@ -134,7 +134,7 @@ def release():
 
 def validate(r):
     # Strictly bounded metrics and event names. Never persist free-form device input.
-    if type(r) is not dict or set(r) != {
+    if type(r) is not dict or set(r) - {"epoch"} != {
         "version",
         "slot",
         "boot",
@@ -155,6 +155,8 @@ def validate(r):
     }:
         raise ValueError()
     version(r["version"])
+    if "epoch" in r and (type(r["epoch"]) is not int or not 0 <= r["epoch"] <= 0xFFFFFFFF):
+        raise ValueError("Invalid conversation generation")
     if (
         r["slot"] not in ("ota_0", "ota_1")
         or r["state"] not in ("Idle", "Listening", "Speaking")
@@ -228,7 +230,62 @@ def record(r, *, diagnostics=None):
         c.execute(
             "DELETE FROM logs WHERE id <= ? OR ts < ?", (idx - 4096, now - 7 * 86400)
         )
+    # Only report between SD passes. Never override an OTA trial confirmation.
+    if rebootable(r):
+        cmd = read_reboot()
+        if (cmd and cmd["reboot"] == r["boot"] and cmd["epoch"] == generation(r)
+                and now < cmd["expires"] <= now + 60):
+            return cmd
     return action(r, release(), now)
+
+
+def generation(r):
+    return r.get("diag", r).get("epoch")
+
+
+def rebootable(r):
+    return (version(r["version"]) >= (0, 4, 34) and generation(r) is not None
+            and not r["pending"] and r["state"] == "Idle")
+
+
+def read_reboot():
+    try:
+        return json.loads((CONFIG / "reboot.json").read_bytes())
+    except FileNotFoundError:
+        return {}
+
+
+def queue_reboot(keys):
+    now = int(time.time())
+    rows = latest(1)
+    if not rows or not 0 <= now - rows[-1][1] <= 45:
+        raise ValueError("No recent BOX report on this transport")
+    r = rows[-1][2]
+    if not rebootable(r):
+        raise ValueError("Need idle, confirmed BOX firmware 0.4.34 or newer")
+    epoch, expires = generation(r), now + 60
+    text = f"box-reboot-v1 {r['boot']} {epoch} {expires}"
+    sig = openssl("dgst", "-sha256", "-sign", keys / "sign.pem", data=text.encode())
+    cmd = dict(reboot=r["boot"], epoch=epoch, expires=expires, sig=sig.hex())
+    atomic(CONFIG / "reboot.json", json.dumps(cmd).encode())
+    return "Queued for 60 seconds. Run reboot-status to verify a new boot."
+
+
+def reboot_status():
+    cmd = read_reboot()
+    if not cmd:
+        return "No reboot requested on this transport"
+    rows = latest(1)
+    now = int(time.time())
+    if rows and rows[-1][1] >= cmd["expires"] - 60:
+        _, stamp, row = rows[-1]
+        if row["boot"] != cmd["reboot"]:
+            return (f"Boot changed. Report age {now-stamp}s, reset={row['reset']}, "
+                    f"version={row['version']}, pending={row['pending']}, "
+                    f"state={row['state']}, provider={row['provider']}")
+        if generation(row) != cmd["epoch"]:
+            return "Conversation changed. Command no longer valid."
+    return "Waiting for new boot" if now < cmd["expires"] else "Expired. No new boot observed."
 
 
 def action(r, m, now):
@@ -344,10 +401,10 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, data)
 
 
-def main():
+def main(keys=None):
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for cmd in ("init", "serve", "status", "withdraw", "pair"):
+    for cmd in ("init", "serve", "status", "withdraw", "pair", "reboot", "reboot-status"):
         sub.add_parser(cmd)
     logs = sub.add_parser("logs")
     logs.add_argument("-n", type=int, default=10)
@@ -357,6 +414,10 @@ def main():
     a = parser.parse_args()
     if a.cmd == "init":
         init()
+    elif a.cmd == "reboot":
+        print(queue_reboot(keys or CONFIG))
+    elif a.cmd == "reboot-status":
+        print(reboot_status())
     elif a.cmd == "serve":
         HTTPServer(("127.0.0.1", 18743), Handler).serve_forever()
     elif a.cmd == "pair":

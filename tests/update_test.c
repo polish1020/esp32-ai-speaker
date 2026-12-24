@@ -51,5 +51,13 @@ int main(void) {
     assert(!selection_message(msg, sizeof msg, boot, 0, "wake", 2000000060, 2000000000));
     assert(!selection_message(msg, sizeof msg, boot, 0, "local", 2000000060, 2000000060));
     assert(!selection_message(msg, sizeof msg, boot, 0, "agent", 2000000063, 2000000000));
+    assert(reboot_message(msg, sizeof msg, boot, 0, 2000000060, 2000000000));
+    assert(!strcmp(msg, "box-reboot-v1 0123456789abcdef 0 2000000060"));
+    assert(reboot_message(msg, sizeof msg, boot, UINT32_MAX, 2000000060, 2000000000));
+    assert(!strcmp(msg, "box-reboot-v1 0123456789abcdef 4294967295 2000000060"));
+    assert(!reboot_message(msg, 8, boot, 0, 2000000060, 2000000000));
+    assert(!reboot_message(msg, sizeof msg, "bad", 0, 2000000060, 2000000000));
+    assert(!reboot_message(msg, sizeof msg, boot, 0, 2000000060, 2000000060));
+    assert(!reboot_message(msg, sizeof msg, boot, 0, 2000000063, 2000000000));
     puts("OTA policy passed");
 }

@@ -12,6 +12,8 @@ typedef struct {
 bool update_allowed(const update_budget_t *budget, const char *verified_digest, int64_t ms);
 void update_failed(update_budget_t *budget, const char *verified_digest, int64_t ms);
 
+bool reboot_message(char *out, size_t cap, const char *boot, uint32_t epoch,
+                    int64_t expires, int64_t now);
 bool selection_message(char *out, size_t cap, const char *boot, uint32_t epoch,
                        const char *target, int64_t expires, int64_t now);
 bool update_newer(const char *candidate, const char *current);

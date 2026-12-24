@@ -183,6 +183,16 @@ static void handle(speaker_event_t e) {
         } else
             message("音色设置失败");
         break;
+    case REMOTE_REBOOT: {
+        // Recheck on the UI task in case a wake, settings or OTA raced the reply.
+        time_t now = time(NULL);
+        if (e.epoch != session.epoch || session.phase != IDLE || dial_settings() ||
+            now >= e.expires || e.expires > now + 62 || !control_lock_update())
+            break;
+        message("正在重启");
+        control_release_update(true);
+        break;
+    }
     case REMOTE_SELECT:
         // A wake or a local change can race the WSS check, even at epoch zero.
         if (e.epoch != session.epoch || session.phase != IDLE || dial_settings() ||

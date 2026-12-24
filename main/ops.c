@@ -468,6 +468,21 @@ static void process(cJSON *obj, state_t s) {
             control_confirm();
         return;
     }
+    if (cJSON_HasObjectItem(obj, "reboot")) {
+        const char *id = field(obj, "reboot");
+        cJSON *expiry = cJSON_GetObjectItemCaseSensitive(obj, "expires");
+        cJSON *epoch = cJSON_GetObjectItemCaseSensitive(obj, "epoch");
+        char msg[96];
+        if (!id || strcmp(id, boot) || s.pending || s.settings || s.phase != IDLE ||
+            !cJSON_IsNumber(epoch) || epoch->valuedouble != s.epoch ||
+            !cJSON_IsNumber(expiry) || expiry->valuedouble != expiry->valueint ||
+            !reboot_message(msg, sizeof msg, boot, s.epoch, expiry->valueint, time(NULL)) ||
+            !verify(msg, field(obj, "sig")))
+            return;
+        post((speaker_event_t){.kind = REMOTE_REBOOT, .epoch = s.epoch,
+                               .expires = expiry->valueint});
+        return;
+    }
     const char *target = field(obj, "select");
     if (target) {
         // Bind the signature to our own boot and current conversation generation.
@@ -624,7 +639,9 @@ static bool heartbeat(state_t s) {
         ok = n < sizeof response && transfer(tls, response, n, false);
         esp_tls_conn_destroy(tls);
     } else {
-        strcpy(report + pos, "]}");
+        int extra = snprintf(report + pos, sizeof report - pos, "],\"epoch\":%u}", (unsigned)s.epoch);
+        if (extra < 0 || extra >= sizeof report - pos)
+            return false;
         esp_http_client_handle_t c = request(NULL, &n);
         if (!c)
             return false;

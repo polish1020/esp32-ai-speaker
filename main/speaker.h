@@ -17,6 +17,7 @@ typedef enum {
     VOLUME,
     SELECT,
     REMOTE_SELECT,
+    REMOTE_REBOOT,
     SET_VOICE,
     ONLINE,
     OFFLINE,

@@ -393,6 +393,11 @@ def main():
     elif len(sys.argv) == 3 and sys.argv[1] == "select":
         queue_selection(sys.argv[2])
         print("Queued for 60 seconds. Verify provider and epoch in the next reports.")
+    elif sys.argv[1:] in (["reboot"], ["reboot-status"]):
+        try:
+            ops.main(keys=KEYS)
+        except ValueError as exc:
+            raise SystemExit(str(exc))
     elif sys.argv[1:] == ["stop"]:
         _, ts, row = ops.latest(1)[-1]
         if time.time() - ts > 45 or row["pending"] or row["state"] == "Idle":
@@ -407,7 +412,7 @@ def main():
     elif sys.argv[1:2] in (["logs"], ["status"], ["publish"], ["confirm"], ["withdraw"]):
         ops.main()
     else:
-        raise SystemExit("Use status, logs, publish, confirm, withdraw, select or stop")
+        raise SystemExit("Use status, logs, publish, confirm, withdraw, select, stop, reboot or reboot-status")
 
 
 if __name__ == "__main__":
