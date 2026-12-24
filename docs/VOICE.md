@@ -10,6 +10,32 @@
 
 专用语音入口只应转发设备 WebSocket 路径，限制家庭公网来源并设置硬截止时间。准备带 IPv4 SAN 的独立服务证书。局域网实测使用命名曲线 prime256v1 通过。将签名工具放在独立语音目录，由管理员在该目录使用 `python3 -I private_ops.py voice-profile <IPv4>`，读取该目录的 server.crt 与 until（Unix 秒，最长 48 小时）。仅通过 USB 向待机且已确认的板子写入生成的配置。原运维配置不能替代语音签名。不要传输签名私钥。
 
+### IP 入口真实服务回放
+
+仅在已授权时间窗内、设备待机且实验室无人使用时运行。会占用唯一语音连接、消耗豆包和模型额度，在现有小豆会话留下测试问答。问句由豆包 2.0 合成，在内存中转成 16 kHz，按 20 ms 发送。语音走 ECS 回环的临时 WSS 入口，校验证书指纹和配置证书中的 IP，固定 TLS 1.2。此回放覆盖网关、ASR、DSH 和团子 TTS，不经过家庭公网、真实唤醒、双麦、屏幕或扬声器。未部署的候选代码也不会随测试加载。
+
+在有 Workbench OAuth 的终端，从仓库根目录执行。`mode=0` 做问候、五轮和告别。改成 `mode=1` 测短插话，`mode=long` 测故事首包后第 50 秒插话。每次只跑一种。发现正在使用或即将过期就停止，不重启服务、不续期。测试脚本从标准输入运行，服务端不写文件。
+
+```sh
+mode=0
+case "$mode" in 0|1|long) ;; *) exit 1 ;; esac
+workbench exec --instance-id "$BOX_INSTANCE" -r cn-shanghai --timeout 165 --command "$(
+  echo "export BOX_INTERRUPT=$mode"
+  cat <<'REMOTE'
+set -eu
+cd /opt/speaker-bridge
+test "$(ss -Hnt state established '( sport = :3083 or sport = :38444 )' | wc -l)" = 0
+runuser -u speaker-voice -- env BOX_LIVE_IP=1 BOX_INTERRUPT="$BOX_INTERRUPT" BOX_VISIT_UNTIL="$(cat /opt/box-voice-visit/until)" /opt/dsh-speaker/node/bin/node --input-type=module - <<'JS'
+REMOTE
+  cat bridge/voice-ip-check.mjs
+  echo JS
+)"
+```
+
+- 以 `PASS` 及完整轮次数为准。`asr` 从输入音频发完到识别定稿，合成语音自带尾部静音，可能影响这个值。`model` 到首段下发文字，包含 DSH 处理与分句。`tts` 到首个音频包。`total` 是以上三段合计。第 0 轮是唤醒后主动问候，含等待时间，不计入普通提问均值。
+- `interruptMs` 从输入插话到收到识别开始事件。旧响应随后不得再输出。`maxGap` 根据 24 kHz 单声道 16 位音频和收包时间估算，不代表扬声器测量。`correct` 仅检查预期关键词，不能代替语义或听感验收。
+- 候选网关仅给微雪启用 640 ms 的服务端待发送音频队列。按原先 160 ms 提前量和至多 80 ms 单包节奏发往设备。后续字幕与对应音频排队，打断会取消整轮。`audio.done` 等到排队音频发完。浏览器不启用此预取。实机关注断流计数、字幕先后、插话后残音与连续五轮，不拿服务器回环代替实机结论。
+
 ## 先验证现有服务
 
 在阿里云用模拟音箱经正式域名、TLS、Nginx 和 `/speaker/voice/v1` 发过连续两轮合成提问。豆包 ASR、已有小豆会话和 TTS 均返回了有效结果。开发网络曾收到 503。到家后在家庭 Wi-Fi 先执行无密钥探测，替换 YOUR_DSH_HOST 为域名。
