@@ -42,3 +42,12 @@ class Timeline(unittest.TestCase):
         self.assertEqual(rows[0]["ui_peak_median_ms"], 67)
         self.assertEqual(rows[0]["poll_hz"], 60)
         self.assertNotIn("secret", str(rows))
+        vad = list(idle_samples([line(7), line(38, vad=3, peak=410),
+                                line(69, vad=3), line(100, vad=1),
+                                line(131, vad=2, presses=1), line(162, vad=3, presses=1, cached=5),
+                                line(193, boot="other", vad=6)], with_vad=True))
+        self.assertEqual(len(vad), 1)
+        self.assertEqual(vad[0]["intervals"], 1)
+        self.assertEqual(vad[0]["ui_above_100ms"], 1)
+        self.assertEqual(vad[0]["ui_peak_median_ms"], 410)
+        self.assertTrue(vad[0]["with_vad"])

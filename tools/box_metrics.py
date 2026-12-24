@@ -49,8 +49,8 @@ def summarize(lines, now):
         yield stats
 
 
-def idle_samples(lines):
-    """Compare undisturbed, normal cadence heartbeat intervals by firmware and mode."""
+def idle_samples(lines, *, with_vad=False):
+    """Compare normal idle intervals, selecting either quiet or VAD-active samples."""
     groups = {}
     prev = None
     for line in lines:
@@ -68,8 +68,12 @@ def idle_samples(lines):
                or r.get("diag", {}).get("cached") for r in (prior, row)):
             continue
         before = prior.get("diag", {})
+        if "vad" not in before or d.get("vad", -1) < before["vad"]:
+            continue
+        if (d["vad"] > before["vad"]) != with_vad:
+            continue
         if any(k not in d or d[k] != before.get(k) for k in
-               ("epoch", "vad", "press", "wake", "tts", "touch_errors", "dac_errors")):
+               ("epoch", "press", "wake", "tts", "touch_errors", "dac_errors")):
             continue
         if any(d.get(k, 101) > 100 for k in ("cpu0", "cpu1")) or not d.get("ui_ms"):
             continue
@@ -79,7 +83,8 @@ def idle_samples(lines):
             (d["cpu0"], d["cpu1"], d["ui_ms"], d["polls"] - before["polls"], elapsed))
     for (version, mode), intervals in groups.items():
         c0, c1, ui, polls, seconds = zip(*intervals)
-        yield dict(version=version, mode=mode, intervals=len(ui), seconds=sum(seconds),
+        yield dict(version=version, mode=mode, with_vad=with_vad, intervals=len(ui), seconds=sum(seconds),
+                   ui_above_100ms=sum(peak > 100 for peak in ui),
                    cpu0_median=statistics.median(c0), cpu1_median=statistics.median(c1),
                    ui_peak_median_ms=statistics.median(ui), ui_peak_max_ms=max(ui),
                    poll_hz=round(sum(polls) / sum(seconds), 1))
@@ -87,9 +92,12 @@ def idle_samples(lines):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--idle", action="store_true", help="Compare quiet idle windows only")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--idle", action="store_true", help="Compare quiet idle windows only")
+    group.add_argument("--idle-vad", action="store_true", help="Compare idle windows with new VAD activity")
+    args = parser.parse_args()
     try:
-        entries = (idle_samples(sys.stdin) if parser.parse_args().idle else
+        entries = (idle_samples(sys.stdin, with_vad=args.idle_vad) if args.idle or args.idle_vad else
                    summarize(sys.stdin, datetime.datetime.now(datetime.timezone.utc)))
         for entry in entries:
             print(json.dumps(entry, ensure_ascii=False))

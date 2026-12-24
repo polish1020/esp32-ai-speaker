@@ -45,9 +45,14 @@ python3 -m tools.cloud_ops --private-ip logs -n 8
 ```sh
 python3 -m tools.cloud_ops --private-ip logs -n 12 | python3 -m tools.box_metrics
 python3 -m tools.cloud_ops --private-ip logs -n 20 | python3 -m tools.box_metrics --idle
+python3 -m tools.cloud_ops --private-ip logs -n 20 | python3 -m tools.box_metrics --idle-vad
 ```
 
 加 `--idle` 后只比较同次开机、同一模式、相邻 28–35 秒的已确认健康待机样本。跳过有新事件、触摸、VAD、语音或 SD 升级缓存的区间，按版本、模式汇总，没有合格区间时无输出。若要比较不同版本，可在升级前后分别运行并保留汇总。intervals 是参与统计的区间数。ui_peak_median_ms 表示每段内最长主循环间隔的中位数。poll_hz 是按总时长加权的触摸轮询频率，不能代替真实触摸响应测试。
+
+`--idle-vad` 单独统计 VAD 计数增长的待机区间，除 VAD 外与 `--idle` 使用相同筛选条件。`ui_above_100ms` 统计主循环最长间隔超过 100 ms 的区间数。VAD 只是判断声音中是否有类似人声的片段，不能当成有人喊过“小豆”。同一区间内的峰值和 VAD 没有精确到同一时刻，不能据此推断点按延迟或唤醒耗时。两个检查均不传输音频。
+
+0.4.28 把待机 MultiNet 识别期间的任务优先级从 5 暂调到与 UI 相同的 4。CPU1 在 1 kHz FreeRTOS 时钟下按时间片执行两个就绪任务。处理完唤醒前缓存与当前帧后，先恢复到 5 再上报唤醒。检查 `configUSE_TIME_SLICING` 和 `configUSE_PREEMPTION` 均为 1。使用 `python3 tests/wake_host.py` 验证缓存命中、普通命中、触摸并发启动和无识别器的分支。主机桩只测逻辑，实际调度效果用真机 `--idle-vad` 比较。
 
 从 0.4.27 开始，主任务在 CPU1，触摸采样间隔 10 ms，LVGL 读触摸周期 8 ms、刷新周期 16 ms。使用独立的新构建目录并指定新的 SDKCONFIG，检查生成的配置中 ESP_MAIN_TASK_AFFINITY_CPU1=y、LV_DISP_DEF_REFR_PERIOD=16。旧构建目录的配置可能覆盖默认值。
 
