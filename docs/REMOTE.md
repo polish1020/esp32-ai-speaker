@@ -21,6 +21,26 @@ python3 -m tools.cloud_ops --private-ip logs -n 8
 - 核对新版本、槽位、attempt、pending、afe 和实际功能，试运行健康满 20 秒后在 180 秒内执行 `python3 -m tools.cloud_ops --private-ip confirm BOOT_ID`。只在私人终端使用当次标识。再次读取状态确认 pending=false。超时会回滚，已尝试摘要不重复安装。用 `python3 -m tools.cloud_ops --private-ip withdraw` 撤销发布，无法取消已开始写入的升级。
 - 服务端仅检查独立的 `box-visit-ip.service` 和 `box-visit-deadline.timer`，管理程序为 `/opt/box-visit/private_ops.py`。截止时由 ECS 独立停服。安全组精确撤销任务在 Mac 上执行，需要登录会话、网络和有效 OAuth。到期后另行核实规则已删除。不要开放全网来源或改动现有站点。
 
+### 真机性能与收音诊断
+
+`0.4.22` 起在配对 IP 上报中增加语音统计，`0.4.23` 增加性能统计。部署顺序为先更新临时运维目录中的 `ops.py` 并确认旧版继续上报，再发应用镜像。原域名服务使用既有精简字段。每次重启从头计数，只在同一启动标识内比较。以下字段均为计数或时间，不含录音和转写。
+
+| 字段 | 解读 |
+| --- | --- |
+| `vad / candidates / wake` | 待机语音活动段、MultiNet 候选、唤醒事件入队次数。环境声音也可能触发 VAD，不能拿 wake 除以 vad 计算唤醒率。 |
+| `speech / start_ms / final_ms` | 对话内的语音活动段与最近识别开始、识别定稿的开机毫秒数。后两项来自网关事件，不能还原实际开口时刻。 |
+| `joined_ms / text_ms / pcm_ms` | 最近连接就绪、本轮首段文字和首包交给播放任务的时刻。只比较同轮递增的非零时间戳，进度播报也可能占用首包。`pcm_ms` 不等同于喇叭出声时间。 |
+| `farewell_ms / exits` | 最近一条退出标记及实际告别退出次数。结合 `timeout`、`error`、`stop` 和 `idle` 事件区分退出原因。插话取消会留下标记而不增加退出次数。 |
+| `cpu0 / cpu1` | 通过两个核心的 FreeRTOS 空闲任务累计时间估算区间忙碌百分比。101 表示首样、间隔异常或未启用统计。使用已有 sdkconfig 的工程需核对 `CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y` 及 ESP Timer 时钟。|
+| `ui_ms / flush_ms` | 上次采样以来最长 UI 循环间隔、最近整屏 DMA 传输耗时。整屏值可跨多轮保持不变。两者都不代表点按到显示的端到端延迟。 |
+| `polls / press / touch_errors` | 触摸轮询次数、按住采样次数及读取失败次数。press 含长按的多个采样。用 polls 差值除以 uptime 差值估算每秒轮询数。 |
+| `gaps / dac_ms / dac_errors` | 播放中队列空等至少约 80 ms 后又收到音频的次数、最近一轮最长写入间隔和累计写入失败。单纯迟到的结束事件不算断流。0.4.20 的云端模式没有完整统计前两项。 |
+| `backlog / dropped / rssi_loss / internal` | 上行队列历史峰值（每帧 20 ms，含建连）、丢帧数、Wi-Fi RSSI 绝对值（0 未知）和内部内存最大连续可分配字节数。 |
+
+现场建议记录同一距离、音量与时间，静置一分钟后触摸调节三次音量并恢复，间隔唤醒十次，再测连续五轮、单独“再见”和“小豆，再见”。对照安静与播放中两组。待机 CPU 低不能排除双工播放时的抢占。对话中才出现 gaps 且两核有余量时，检查语音包间隔、上行积压和网络重传。开口有 VAD 却没唤醒时先查本地识别，识别已定稿但无退出标记时再查网关。
+
+触摸回归使用 `tests/run_dial_host.sh --compare-422`。需要主机 C 编译器和 IDF 获取的 LVGL 8。测试在同一屏幕状态下连续提交三个完整点击，使用替代字体，在桌面统计 LVGL 提交的像素量，无法代表真机触摸识别率或实际帧率。
+
 ### 临时入口到期复核
 
 北京时间 2026-12-25 21:00 截止。到期后不再通过临时端口查设备。通过原有 Workbench OAuth 只读检查上海 ECS，记录 UTC 时间。不得为了验证再次开启服务。
