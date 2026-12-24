@@ -31,7 +31,7 @@ static identity_t identity;
 static atomic_bool updating, voice_busy;
 static QueueHandle_t status_q;
 typedef struct {
-    char body[1024];
+    char body[1280];
 } snapshot_t;
 static atomic_bool pending, audio_ready;
 static int64_t rollback_at;
@@ -303,6 +303,7 @@ void publish_status(const session_t *s, int vol, int light, bool sd, const char 
              "\"audio_timing\":[%u,%u,%u,%u],\"tts\":[%u,%u,%u],\"wake_counts\":[%u,%u,%u],\"echo_skipped\":%u,\"flush_ms\":%u,\"touch\":[%u,%u,%u,%u],\"settings\":%s,"
              "\"wake_audio_ms\":%u,\"wake_compute_ms\":%u,"
              "\"wake_phrase\":%u,\"wake_score\":%u,"
+             "\"mix\":[%u,%u,%u,%u,%u],"
              "\"local_counts\":[%u,%u,%u,%u],\"xiaodou_wake\":%s,"
              "\"provider\":\"%s\",\"state\":\"%s\",\"mic_peak\":%d,\"ref_peak\":%d,"
              "\"channels\":[%d,%d,%d,%d],\"dropped\":%u,\"max_queue\":%u,\"asr_starts\":%u,"
@@ -316,6 +317,8 @@ void publish_status(const session_t *s, int vol, int light, bool sd, const char 
              (unsigned)echo_skipped, (unsigned)full_flush_ms, (unsigned)touch_polls, (unsigned)touch_reports, (unsigned)touch_errors, dial_taps(), dial_settings() ? "true" : "false",
              (unsigned)wake_audio_ms, (unsigned)wake_compute_ms,
              (unsigned)wake_phrase, (unsigned)wake_score,
+             (unsigned)clip_frames, (unsigned)ref_overflows, (unsigned)atomic_exchange(&afe_peak, 0),
+             (unsigned)voice_trace.speech, (unsigned)agent_wait_ms,
              (unsigned)local_asr, (unsigned)local_models, (unsigned)local_tools, (unsigned)local_spoken,
              voice_xiaodou_wake() ? "true" : "false", provider_name(s->provider),
              phase_name(s->phase), (int)mic_peak, (int)ref_peak, (int)channel_peak[0],

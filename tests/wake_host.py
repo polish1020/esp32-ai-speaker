@@ -69,12 +69,12 @@ typedef enum {ESP_MN_STATE_DETECTED, ESP_MN_STATE_TIMEOUT} esp_mn_state_t;
 typedef struct { int num, command_id[1]; float prob[1]; } esp_mn_results_t;
 static int16_t samples[512];
 static int chunk = 512, used, wake_candidates, wake_audio_ms, wake_compute_ms;
-static unsigned wake_phrase, wake_score;
+static unsigned wake_phrase, wake_score, last_output_ms;
 static int model, *recognizer = &model;
 static esp_mn_results_t result;
 static int64_t now_ms(void) { static int t; return t += 18; }
 static esp_mn_state_t detect(int *r, int16_t *buf) {
-    assert(r == recognizer && buf[0] == 12 && buf[511] == 16);
+    assert(r == recognizer && buf[0] == 24 && buf[511] == 32);
     assert(buf[1] == INT16_MIN && buf[2] == INT16_MAX);
     return ESP_MN_STATE_DETECTED;
 }
@@ -106,6 +106,16 @@ int main(void) {
     assert(!keyword_audio(raw, 512));
     result = (esp_mn_results_t){1, {XIAODOU}, {0.35f}};
     assert(keyword_audio(raw, 512));
+    // The same short name that was rejected over a recent output tail
+    // can be accepted after one second without speaker reference.
+    last_output_ms = (uint32_t)now_ms() - 1000;
+    result = (esp_mn_results_t){1, {XIAODOU}, {0.223f}};
+    assert(keyword_audio(raw, 512));
+    result = (esp_mn_results_t){1, {XIAODOU}, {0.199f}};
+    assert(!keyword_audio(raw, 512));
+    last_output_ms = (uint32_t)now_ms();
+    result = (esp_mn_results_t){1, {XIAODOU}, {0.223f}};
+    assert(!keyword_audio(raw, 512));
 }
 """
 with tempfile.TemporaryDirectory() as tmp:

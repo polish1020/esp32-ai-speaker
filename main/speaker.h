@@ -58,6 +58,7 @@ bool voice_start(uint32_t epoch, provider_t provider, bool keyword);
 bool cloud_configured(provider_t provider);
 bool agent_visit_probe(void);
 extern atomic_int channel_peak[4], agent_voice;
+extern atomic_uint clip_frames, ref_overflows, afe_peak, agent_wait_ms;
 #define VOICE_COUNT 9
 extern atomic_uint dropped_frames, interruptions, backlog_max;
 void voice_stop(void);

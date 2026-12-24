@@ -375,6 +375,22 @@ test('BOX suppresses a clipped greeting only if ASR started inside the greeting'
   }
 })
 
+test('BOX checks a delayed greeting suffix even if ASR sends only a final', () => {
+  for (const [text, start, end, drop] of [
+    ['在呢。', 540, 1650, true], ['我在呢', 180, 1780, true],
+    ['在呢，我想问个问题', 540, 1650, false], ['在呢', 1250, 1800, false],
+    ['在呢', 540, 2500, false], ['在呢', undefined, 1650, false]
+  ]) {
+    const accepted = []
+    const echo = boxEcho((...args) => accepted.push(args))
+    echo.sent('response.output_text.delta', {response_id:'g', delta:'我在呢～'})
+    echo.sent('response.output_audio.delta', {response_id:'g', delta:Buffer.alloc(48000).toString('base64')})
+    echo.heard(text, true, true, end, start)
+    assert.deepEqual(accepted, drop ? [] : [[text, true, true]])
+    assert.equal(echo.filtered, drop ? 1 : 0)
+  }
+})
+
 test('BOX aligns a greeting with omitted erhua and keeps a changed ending', () => {
   for (const [text, drop] of [['我在这呢。', true], ['我在这里吗？', false], ['我在这呢，继续', false]]) {
     const accepted = []
@@ -623,12 +639,13 @@ test('BOX long answers apply backpressure and stop synthesis when the client dis
 test('paired standby is silent, can be replaced, and cannot evict the live lab', {timeout:5000}, async t=>{
   const token='c'.repeat(64)
   let starts=0, feeds=0
+  const firstFrame=Promise.withResolvers()
   const app=gateway({
     token,key:'fake', authorizeLab:async()=>true,
     asr(key,heard,ready){
       starts++
       queueMicrotask(ready)
-      return {feed(){ feeds++ },close(){}}
+      return {feed(){ if(++feeds===2) firstFrame.resolve() },close(){}}
     },
     tts:assert.fail, dsh:assert.fail
   })
@@ -674,10 +691,20 @@ test('paired standby is silent, can be replaced, and cannot evict the live lab',
   await exchange(next,'standby.open','standby.ready')
   await exchange(next,'session.create','session.created')
   assert.equal(starts,2)
+  const log=t.mock.method(console,'log',()=>{})
+  let now=Date.now()
+  t.mock.method(Date,'now',()=>now)
+  next.send(JSON.stringify({type:'input_audio_buffer.append',audio}))
+  await firstFrame.promise
+  now+=317
   next.send(JSON.stringify({type:'input_audio_buffer.append',audio}))
   next.send('{"type":"session.close"}')
   await once(next,'close')
-  assert.equal(feeds,2)
+  assert.equal(feeds,3)
+  const entries=log.mock.calls.filter(c=>c.arguments[0]==='BOX stream')
+  assert.equal(entries.length,1)
+  assert.equal(entries[0].arguments[1],'client')
+  assert.deepEqual(JSON.parse(entries[0].arguments[2]),{frames:2,maxInputGap:317,maxPending:0,finals:0})
 })
 
 test('BOX can wait an hour without ASR, then promote, and silent abandoned sockets expire', {timeout:8000},async t=>{

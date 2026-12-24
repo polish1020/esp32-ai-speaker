@@ -283,9 +283,9 @@ export function boxEcho(accept) {
       const late = endMs > end + 450
       if (!forwarding && spoken && endMs >= start) {
         const words = speechWords(text)
-        // The BOX can transcribe its own 我在呢 as 在吗. Require actual
-        // overlap on the ASR clock, never suppress a subsequent question.
-        const greeting = spoken === '我在呢' && /^(我)?在吗$/.test(words) &&
+        // The BOX can hear its own 我在呢 as 在吗 or a final-only 在呢.
+        // Only extend the window for these complete, overlapping fragments.
+        const greeting = spoken === '我在呢' && /^我?在[吗呢]$/.test(words) &&
           Number.isFinite(startMs) && startMs >= start && startMs < end &&
           startMs < endMs && endMs <= end + 1000
         const match = late ? held && (words === held || spoken.includes(words))
@@ -334,17 +334,25 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
     let greeting
     let voice = 8, source, ended = false, ready = false, last = Date.now(), credits = 100
     let setup, life, standby = false, checked = false
+    let frames = 0, maxInputGap = 0, maxPending = 0, finals = 0, reason = 'socket'
     function arm() {
       setup = setTimeout(() => fail(new Error('SETUP')), 11000)
       life = setTimeout(() => fail(new Error('LIMIT')), 30 * 60 * 1000)
     }
     arm()
     const watchdog = setInterval(() => {
-      if (Date.now() - last > (standby ? 25000 : 15000)) ws.terminate()
+      if (Date.now() - last > (standby ? 25000 : 15000)) {
+        reason = 'idle'
+        ws.terminate()
+      }
     }, 5000)
     function send(type, data) {
       if (ended || ws.readyState !== WebSocket.OPEN) return
-      if (ws.bufferedAmount > 128000) return ws.terminate()
+      maxPending = Math.max(maxPending, ws.bufferedAmount)
+      if (ws.bufferedAmount > 128000) {
+        reason = 'backpressure'
+        return ws.terminate()
+      }
       ws.send(JSON.stringify({ type, ...data }))
       echo?.sent(type, data)
     }
@@ -355,12 +363,16 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
       if (active === ws) active = undefined
       if (parked === ws) parked = undefined
       if (echo?.filtered) console.log('BOX echo candidates filtered:', echo.filtered)
+      // Log fixed categories and counters only, never transcripts or peer close reasons.
+      if (!lab && source)
+        console.log('BOX stream', reason, JSON.stringify({frames, maxInputGap, maxPending, finals}))
       source?.close(); chat.close(); link?.close()
     }
     function fail(error) {
       if (ended) return
       const code = ['PLAN_DISABLED','HARNESS','SPEECH_DENIED','ASR_CLOSED','LIMIT']
         .includes(error.message) ? error.message : 'VOICE_ERROR'
+      reason = code
       send('error', { code })
       close()
       ws.close(1011, code)
@@ -381,7 +393,7 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
       try {
         if (binary) throw new Error('FRAME')
         const m = JSON.parse(bytes)
-        if (m.type === 'session.close') { close(); return ws.close() }
+        if (m.type === 'session.close') { reason = 'client'; close(); return ws.close() }
         // Only the paired physical BOX may park. Never acquire provider
         // resources or reserve the live conversation while waiting for wake.
         if (!lab && !source && !standby && m.type === 'standby.open') {
@@ -415,6 +427,7 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
           link?.warm().catch(()=>{})
           const heard = controls ? controls.heard : (...args) => {
             clearTimeout(greeting)
+            if (args[1]) finals++
             echo.heard(...args)
           }
           source = asr(key, heard, () => {
@@ -431,8 +444,10 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
         const pcm = Buffer.from(m.audio, 'base64')
         const now = Date.now()
         credits = Math.min(100, credits + (now - last) / 18) - 1
-        last = now
         if (pcm.length !== 640 || credits < 0) throw new Error('RATE')
+        if (frames) maxInputGap = Math.max(maxInputGap, now - last)
+        last = now
+        frames++
         echo?.input(pcm, m.reference)
         source.feed(pcm)
       } catch (e) { fail(e) }

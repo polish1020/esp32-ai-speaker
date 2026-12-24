@@ -26,6 +26,9 @@ static QueueHandle_t output;
 // Zero denotes an unscoped event and an unprimed TTS queue.
 static atomic_uint stream_id = 1;
 atomic_uint tts_tail_waits, dac_interval_ms, dac_errors;
+atomic_uint clip_frames, ref_overflows, afe_peak, agent_wait_ms;
+static atomic_uint last_output_ms;
+static atomic_uint agent_ready;
 typedef enum { PCM24, CHIME, END, FAREWELL } audio_kind_t;
 typedef struct {
     audio_kind_t type;
@@ -86,6 +89,10 @@ void test_tone(void) {
 uint32_t voice_stream(void) { return stream_id; }
 
 bool play_delta(uint32_t epoch, const char *base64) {
+    // Only the current WebSocket worker produces DSH audio. Count decoded
+    // samples, not WebSocket frames (the last packet can be much shorter).
+    static uint32_t priming;
+    static unsigned samples;
     uint32_t stream = stream_id;
     packet_t block = {.id = stream, .epoch = epoch, .type = PCM24};
     if (!base64 || live != epoch || stream != stream_id)
@@ -104,6 +111,16 @@ bool play_delta(uint32_t epoch, const char *base64) {
         free(block.pcm);
         return false;
     }
+    if (active_provider == AGENT && agent_ready != stream) {
+        if (priming != stream) {
+            priming = stream;
+            samples = 0;
+        }
+        samples += block.count;
+        tts_preload_ms = samples / 24;
+        if (samples >= 400 * 24)
+            agent_ready = stream;
+    }
     return true;
 }
 
@@ -117,6 +134,8 @@ bool finish_on_stream(uint32_t epoch, uint32_t stream, bool farewell) {
     if (live != epoch || stream != stream_id)
         return false;
     packet_t end = {.id = stream, .epoch = epoch, .type = farewell ? FAREWELL : END};
+    if (active_provider == AGENT)
+        agent_ready = stream;
     return active_provider == LOCAL ? queue_local(&end) : xQueueSend(output, &end, pdMS_TO_TICKS(200)) == pdTRUE;
 }
 
@@ -191,6 +210,17 @@ static void playback(void *arg) {
                                        .epoch = b.epoch, .stream = b.id});
         } else if (b.epoch == live && b.id == stream_id && b.type == PCM24) {
             if (!streaming) {
+                if (active_provider == AGENT) {
+                    // The server paces audio just 160 ms ahead. Absorb early
+                    // delivery jitter, but release short answers on done.
+                    int64_t start = now_ms();
+                    while (b.id == stream_id && b.epoch == live && agent_ready != b.id &&
+                           uxQueueSpacesAvailable(output) > 1 && now_ms() - start < 280)
+                        vTaskDelay(pdMS_TO_TICKS(5));
+                    agent_wait_ms = now_ms() - start;
+                    if (b.id == stream_id)
+                        agent_ready = b.id;
+                }
                 while (active_provider == LOCAL && b.id == stream_id && b.epoch == live && tts_buffered_stream != b.id &&
                        uxQueueSpacesAvailable(output) > 1)
                     vTaskDelay(pdMS_TO_TICKS(5));
@@ -268,9 +298,15 @@ static void capture(void *arg) {
             channel_peak[ch] = peaks[ch];
         mic_peak = peaks[1] > peaks[3] ? peaks[1] : peaks[3];
         ref_peak = peaks[0];
+        if (peaks[0] > 50)
+            last_output_ms = (uint32_t)now_ms();
+        if (peaks[1] >= INT16_MAX || peaks[3] >= INT16_MAX)
+            ++clip_frames;
+        if (peaks[0] >= 4096)
+            ++ref_overflows;
         // Scale only the quiet analog reference, after sampling the raw meters.
         for (int i = 0; i < n; i++) {
-            int v = raw[i * 4] * 16;
+            int v = raw[i * 4] * 8;
             raw[i * 4] = v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : v;
         }
         afe->feed(engine, raw);
@@ -318,7 +354,7 @@ static bool keyword_audio(const int16_t *pcm, int n) {
         // Boost the quiet far-field signal only in the private wake buffer.
         // Leave AEC, live upstream audio and playback reference untouched.
         for (int i = 0; i < take; ++i) {
-            int v = pcm[i] * 4;
+            int v = pcm[i] * 8;
             samples[used+i] = v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : v;
         }
         used += take;
@@ -339,7 +375,10 @@ static bool keyword_audio(const int16_t *pcm, int n) {
             if (id == XIAODOU || id == HELLO_XIAODOU) {
                 wake_phrase = id;
                 wake_score = (unsigned)(r->prob[0] * 1000);
-                matched = r->prob[0] >= (id == XIAODOU ? 0.35f : 0.10f);
+                // A recent loudspeaker tail can resemble the short name.
+                // Only accept quieter short candidates away from playback.
+                bool quiet = (uint32_t)now_ms() - last_output_ms >= 1000;
+                matched = r->prob[0] >= (id == XIAODOU ? (quiet ? 0.20f : 0.35f) : 0.10f);
             }
             mn->clean(recognizer);
             if (matched)
@@ -390,6 +429,15 @@ static void process(void *arg) {
         if (!result || result->ret_value == ESP_FAIL || !result->data)
             continue;
         ops_afe_tick();
+        unsigned peak = 0;
+        for (int i = 0; i < result->data_size / 2; i++) {
+            unsigned v = abs(result->data[i]);
+            if (v > peak)
+                peak = v;
+        }
+        // Single AFE writer, periodically drained by the UI status sampler.
+        if (peak > afe_peak)
+            afe_peak = peak;
         if (!ready)
             ready = post((speaker_event_t){.kind = VOICE_READY});
         uint32_t epoch = live;
