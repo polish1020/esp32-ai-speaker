@@ -73,6 +73,79 @@ def defer_image(answer, accepted):
     return elapsed > 1.2
 
 
+# Single migration from the specific installed V2 build. Both firmware hashes
+# are also pinned in the bridge. Never mark a bridge as a healthy speaker.
+FROM_SHA = "9e29ba2109896ec90c4ced99bc24970d277cfdabf4321f563a7a362bb7725663"
+TO_SHA = "f2475921e0b66718515d4a05720b4d9dad4bd1092b11adaf724877af034e9a39"
+
+
+def arm_rescue(path, expected):
+    rows = ops.latest(1)
+    if ops.release() or not rows or not 0 <= time.time() - rows[-1][1] < 45:
+        raise ValueError("Need a fresh report and no other release")
+    row = rows[-1][2]
+    if (not selectable(row) or row["version"] != "0.4.22" or row["slot"] != "ota_0"
+            or row["attempt"] != FROM_SHA or row["lost"] or row["dropped"]):
+        raise ValueError("Unexpected source or unhealthy BOX")
+    data = Path(path).read_bytes()
+    m = ops.package(data)
+    full = ops.package((ops.CONFIG / "app.bin").read_bytes())
+    if (m["sha"] != expected or m["version"] != "0.4.24" or b"BOX-V2-OPS-1 rescue " not in data
+            or full["sha"] != TO_SHA or full["version"] != "0.4.25"
+            or bytes(TO_SHA, "ascii") not in data or bytes(FROM_SHA, "ascii") not in data):
+        raise ValueError("Wrong rescue pair")
+    # Keep the known LAN image in place. The first stage is granted only to
+    # this particular boot, even if restoration returns to the old version.
+    m.update(origin=row["boot"], target=full, window=int(time.time()) + 3000)
+    ops.atomic(ops.CONFIG / "rescue.bin", data)
+    ops.atomic(ops.CONFIG / "release.json", json.dumps(m).encode())
+    return m["sha"]
+
+
+def rescue_grant(payload):
+    m = ops.release()
+    if not m or not m.get("target") or time.time() >= min(m["expires"], m["window"]):
+        return {}
+    target = m["target"]
+    parts = payload.split()
+    if (len(parts) != 4 or parts[:3] != ["BOX-V2-OPS-1", "rescue", m["sha"]]
+            or not parts[3].isdigit() or not 0 <= int(parts[3]) <= target["size"]
+            or target["sha"] != TO_SHA or time.time() >= target["expires"]):
+        return {}
+    print(f"BOX rescue bytes={int(parts[3])}", flush=True)
+    return {"expires": target["expires"], "sig": target["sig"]}
+
+
+def rescue_confirm(boot):
+    m = ops.release()
+    rows = ops.latest(1)
+    if not m.get("target") or not rows or not 0 <= time.time() - rows[-1][1] < 20:
+        raise ValueError("Need active rescue and fresh trial")
+    r = rows[-1][2]
+    diag = r.get("diag", {})
+    if (r["boot"] != boot or boot == m["origin"] or r["slot"] != "ota_0" or not r["pending"]
+            or not r["afe"] or r["state"] != "Idle" or r["lost"] or r["dropped"]
+            or not 20 <= r["uptime"] < 165 or diag.get("dac_errors") != 0
+            or diag.get("touch_errors") != 0 or (r["version"], r["attempt"]) not in
+            (("0.4.25", TO_SHA), ("0.4.22", FROM_SHA))):
+        raise ValueError("Need healthy full image or restored original")
+    m["recovery_ack"] = {"boot": boot, "version": r["version"], "sha": r["attempt"]}
+    ops.atomic(ops.CONFIG / "release.json", json.dumps(m).encode())
+    return r["attempt"]
+
+
+def rescue_action(m, row, answer):
+    if not m.get("target"):
+        return answer
+    if row["pending"]:
+        ack = m.get("recovery_ack")
+        if ack and row["slot"] == "ota_0" and row["boot"] != m["origin"]:
+            return ops.action(row, dict(ack, confirm=ack["boot"], expires=m["expires"]), time.time())
+        return {}
+    return answer if (row["boot"] == m["origin"] and row["attempt"] == FROM_SHA
+                      and time.time() < m["window"]) else {}
+
+
 def transfer(conn, token, accepted=None):
     # Authenticate this TLS session without transmitting the provisioning token.
     nonce = secrets.token_bytes(32)
@@ -87,6 +160,7 @@ def transfer(conn, token, accepted=None):
             raise ValueError("Invalid report")
         diag = row.pop("diag", None)
         answer = ops.record(row, diagnostics=diag)
+        answer = rescue_action(ops.release(), row, answer)
         if defer_image(answer, accepted):
             answer = {}
         if not answer and not row["pending"]:
@@ -105,14 +179,24 @@ def transfer(conn, token, accepted=None):
                         and cmd["select"] != row["provider"] and time.time() < cmd["expires"]):
                     answer = cmd
         data = json.dumps(answer).encode()
+    elif kind == b"B" and 0 < length <= 160:
+        data = json.dumps(rescue_grant(exact(conn, length).decode("ascii"))).encode()
     elif kind == b"I" and length in (64, 68):
         digest = exact(conn, 64).decode("ascii")
         # Older clients still send exactly 64 bytes for a full download.
         start = struct.unpack("!I", exact(conn, 4))[0] if length == 68 else 0
         m = ops.release()
+        filename = "app.bin"
+        if m.get("target"):
+            if time.time() >= m["window"]:
+                return
+            if digest == m["sha"]:
+                filename = "rescue.bin"
+            else:
+                m = m["target"]
         if not m or m["expires"] <= time.time() or digest != m["sha"]:
             return
-        data = (ops.CONFIG / "app.bin").read_bytes()
+        data = (ops.CONFIG / filename).read_bytes()
         if start >= len(data) or hashlib.sha256(data).hexdigest() != digest:
             return
         data = memoryview(data)[start:]
@@ -121,7 +205,7 @@ def transfer(conn, token, accepted=None):
     # Keep reports on the short timeout. Limit image writes to one MSS
     # including TLS overhead on the BOX (TCP MSS 1440, old window 5760).
     conn.sendall(struct.pack("!I", len(data)))
-    if kind == b"R":
+    if kind in (b"R", b"B"):
         conn.sendall(data)
         return
     deadline = time.monotonic() + 180
@@ -187,6 +271,10 @@ def profile(voice=False):
 def main():
     if sys.argv[1:] == ["serve"]:
         serve()
+    elif len(sys.argv) == 4 and sys.argv[1] == "arm-rescue":
+        print(arm_rescue(sys.argv[2], sys.argv[3]))
+    elif len(sys.argv) == 3 and sys.argv[1] == "rescue-confirm":
+        print(rescue_confirm(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] == "select":
         queue_selection(sys.argv[2])
         print("Queued for 60 seconds. Verify provider and epoch in the next reports.")
