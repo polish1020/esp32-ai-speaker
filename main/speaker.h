@@ -5,6 +5,10 @@
 #include <stdatomic.h>
 #include "esp_timer.h"
 
+// On CPU1, idle MultiNet must share time with the UI even when catching
+// up on cached audio. Active speech processing keeps its higher priority.
+enum { UI_PRIORITY = 4, AFE_PRIORITY = 5 };
+
 typedef enum {
     WAKE,
     STOP,

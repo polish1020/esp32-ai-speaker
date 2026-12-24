@@ -337,15 +337,23 @@ static bool wake_detected(const afe_fetch_result_t *frame) {
         in_speech = false;
         return false;
     }
+    // MultiNet can keep this task runnable for hundreds of milliseconds.
+    // FreeRTOS time slicing only helps the UI at equal priority. Restore
+    // the audio priority before fetching the next frame or posting a wake.
+    vTaskPrioritySet(NULL, UI_PRIORITY);
+    bool detected = false;
     if (!in_speech) {
         ++wake_vad;
         in_speech = true;
         used = 0;
         mn->clean(recognizer);
-        if (frame->vad_cache_size && keyword_audio(frame->vad_cache, frame->vad_cache_size / 2))
-            return true;
+        if (frame->vad_cache_size)
+            detected = keyword_audio(frame->vad_cache, frame->vad_cache_size / 2);
     }
-    return keyword_audio(frame->data, frame->data_size / 2);
+    if (!detected && !live)
+        detected = keyword_audio(frame->data, frame->data_size / 2);
+    vTaskPrioritySet(NULL, AFE_PRIORITY);
+    return detected;
 }
 
 static void process(void *arg) {
@@ -445,7 +453,7 @@ void voice_init(void) {
         return;
     }
     ESP_LOGI("voice", "Offline wake model: %s", name ? name : "touch only");
-    ESP_ERROR_CHECK(xTaskCreatePinnedToCore(process, "afe", name ? 10240 : 6144, NULL, 5, NULL, 1) == pdPASS
+    ESP_ERROR_CHECK(xTaskCreatePinnedToCore(process, "afe", name ? 10240 : 6144, NULL, AFE_PRIORITY, NULL, 1) == pdPASS
                         ? ESP_OK
                         : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(xTaskCreatePinnedToCore(capture, "input", 5120, NULL, 6, NULL, 0) == pdPASS

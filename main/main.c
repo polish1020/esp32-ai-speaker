@@ -345,7 +345,7 @@ void app_main(void) {
     device_tools_init();
     control_init();
     voice_init();
-    vTaskPrioritySet(NULL, 4);
+    vTaskPrioritySet(NULL, UI_PRIORITY);
     int64_t next = 0, previous = 0;
     for (;;) {
         int64_t now = now_ms();
