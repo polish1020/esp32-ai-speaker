@@ -229,6 +229,23 @@ class PrivateOpsTest(unittest.TestCase):
         (self.root / "app.bin").write_bytes(b"x" + image[1:])
         self.assertIsNone(resume(1))
 
+    def test_prefer_quick_link_is_optional_and_bounded(self):
+        pref = self.root / "prefer_fast.json"
+        answer = {"sha": "a" * 64}
+        now = int(time.time())
+        with patch("time.monotonic", return_value=10):
+            self.assertFalse(visit.defer_image(answer, 5))
+            pref.write_text("invalid")
+            self.assertFalse(visit.defer_image(answer, 5))
+            for until in (now-1, now+1000):
+                pref.write_text(json.dumps(dict(answer, until=until)))
+                self.assertFalse(visit.defer_image(answer, 5))
+            pref.write_text(json.dumps(dict(answer, until=now+60)))
+            self.assertTrue(visit.defer_image(answer, 5))
+            self.assertFalse(visit.defer_image(answer, 9.5))
+            self.assertFalse(visit.defer_image({"sha": "b" * 64}, 5))
+            self.assertFalse(visit.defer_image({"confirm": "boot"}, 5))
+
     def test_existing_admin_is_default(self):
         self.assertEqual(cloud_ops.admin(None), cloud_ops.ADMIN)
         with patch("sys.argv", ["cloud_ops", "--instance", "test", "--private-ip", "stop"]), \

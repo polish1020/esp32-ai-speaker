@@ -55,7 +55,25 @@ def queue_selection(target):
     ops.atomic(ops.CONFIG / "select.json", json.dumps(cmd).encode())
 
 
-def transfer(conn, token):
+def defer_image(answer, accepted):
+    """Optionally wait for a faster authenticated report before offering a large OTA."""
+    # No effect on trial confirmation, voice control, or image requests in progress.
+    if accepted is None or not answer.get("sha"):
+        return False
+    try:
+        pref = json.loads((ops.CONFIG / "prefer_fast.json").read_bytes())
+        if pref["sha"] != answer["sha"] or not 0 < pref["until"] - time.time() <= 900:
+            return False
+    except (OSError, KeyError, ValueError, TypeError):
+        return False
+    elapsed = time.monotonic() - accepted
+    # Includes TLS setup and the authenticated report. Only a heuristic:
+    # fast setup cannot guarantee good throughput through the full download.
+    print(f"OTA report_ms={int(elapsed * 1000)}", flush=True)
+    return elapsed > 1.2
+
+
+def transfer(conn, token, accepted=None):
     # Authenticate this TLS session without transmitting the provisioning token.
     nonce = secrets.token_bytes(32)
     conn.sendall(nonce)
@@ -69,6 +87,8 @@ def transfer(conn, token):
             raise ValueError("Invalid report")
         diag = row.pop("diag", None)
         answer = ops.record(row, diagnostics=diag)
+        if defer_image(answer, accepted):
+            answer = {}
         if not answer and not row["pending"]:
             cmd = ops.CONFIG / "stop.json"
             if cmd.exists():
@@ -134,6 +154,7 @@ def serve():
         while time.time() < expires:
             try:
                 sock, _ = server.accept()
+                accepted = time.monotonic()
             except TimeoutError:
                 continue
             try:
@@ -142,7 +163,7 @@ def serve():
                     sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 32768)
                     sock.settimeout(7)
                     with tls.wrap_socket(sock, server_side=True) as conn:
-                        transfer(conn, token)
+                        transfer(conn, token, accepted)
             except (EOFError, OSError, ValueError, TypeError, RecursionError) as exc:
                 print(type(exc).__name__, flush=True)
 
