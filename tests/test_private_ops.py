@@ -23,6 +23,10 @@ class Peer:
         self.body = struct.pack("!cI", kind, len(data)) + data
         self.input = None
         self.output = None
+        self.timeout = None
+
+    def settimeout(self, seconds):
+        self.timeout = seconds
 
     def sendall(self, data):
         if self.input is None:
@@ -31,6 +35,10 @@ class Peer:
             self.size, = struct.unpack("!I", data)
             self.output = b""
         else:
+            if self.body[:1] == b"I":
+                assert len(data) <= 4096 and 0 < self.timeout <= 18
+            else:
+                assert self.timeout is None
             self.output += data
             assert len(self.output) <= self.size
 
@@ -191,6 +199,8 @@ class PrivateOpsTest(unittest.TestCase):
 
         self.assertIsNone(fetch("a" * 64))
         self.assertEqual(fetch(digest), image)
+        with patch("time.monotonic", side_effect=[0, 1, 179, 180]), self.assertRaises(TimeoutError):
+            fetch(digest)
         with patch("time.time", return_value=entry["expires"]):
             self.assertIsNone(fetch(digest))
         path.write_bytes(b"modified")

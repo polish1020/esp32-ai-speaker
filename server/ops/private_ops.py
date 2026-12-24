@@ -95,14 +95,20 @@ def transfer(conn, token):
             return
     else:
         return
-    # sendall applies the timeout to the whole call. Bound stalls per chunk
-    # so a healthy download can spend more than 7 seconds writing flash.
+    # One TLS record fits the device's 4 KiB flash buffer. A stalled receiver
+    # may need more than one TCP retransmission. Keep the 180 s overall limit
+    # and only increase the write timeout for an authenticated, verified image.
     conn.sendall(struct.pack("!I", len(data)))
+    if kind == b"R":
+        conn.sendall(data)
+        return
     deadline = time.monotonic() + 180
-    for offset in range(0, len(data), 16384):
-        if time.monotonic() >= deadline:
+    for offset in range(0, len(data), 4096):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             raise TimeoutError()
-        conn.sendall(data[offset:offset + 16384])
+        conn.settimeout(min(18, remaining))
+        conn.sendall(data[offset:offset + 4096])
 
 
 def serve():
