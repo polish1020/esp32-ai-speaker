@@ -336,6 +336,38 @@ test('BOX retains only a matching partial across the ASR end-of-utterance delay'
   assert.deepEqual(accepted, [['我在呢',false,true],['我在呢，今天想聊点什么？',true,false]])
 })
 
+test('BOX treats Chinese tens and normalized ASR digits as the same playback', () => {
+  for (const [caption, partial, final] of [
+    ['17', '十七', '17。'], ['30', '三十', '30。'], ['二十四', '二十', '24。'],
+    ['10', '十', '10。'], ['007', '零零七', '007。']
+  ]) {
+    const accepted = []
+    const echo = boxEcho((...args) => accepted.push(args))
+    const push = transcripts(echo.heard)
+    const heard = (text, end_time, definite) => push({utterances:[{text, end_time, definite}]})
+    echo.sent('response.output_text.delta', {response_id:'n', delta:caption})
+    echo.sent('response.output_audio.delta', {response_id:'n', delta:Buffer.alloc(48000).toString('base64')})
+    heard(partial, 1116, false)
+    heard(final, 1687, true)
+    assert.deepEqual(accepted, [])
+    assert.equal(echo.filtered, 1)
+    heard(final, 2900, true)
+    assert.deepEqual(accepted, [[final, true, true]])
+  }
+})
+
+test('BOX lets a correction or follow-up interrupt a spoken number', () => {
+  for (const final of ['十八', '17 加一呢', '不是十七', '停一下']) {
+    const accepted = []
+    const echo = boxEcho((...args) => accepted.push(args))
+    echo.sent('response.output_text.delta', {response_id:'n', delta:'17'})
+    echo.sent('response.output_audio.delta', {response_id:'n', delta:Buffer.alloc(48000).toString('base64')})
+    echo.heard('十', false, true, 990)
+    echo.heard(final, true, false, 1600)
+    assert.deepEqual(accepted, [[final, true, true]])
+  }
+})
+
 test('a late final containing a new request is still a genuine interruption', () => {
   const accepted = []
   const echo = boxEcho((...args) => accepted.push(args))

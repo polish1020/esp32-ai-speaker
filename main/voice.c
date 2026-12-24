@@ -286,6 +286,9 @@ static int16_t *samples;
 static int chunk, used;
 static bool in_speech;
 atomic_uint wake_vad, wake_candidates, wake_hits;
+atomic_uint wake_audio_ms, wake_compute_ms;
+atomic_uint wake_phrase, wake_score;
+enum { XIAODOU = 1, HELLO_XIAODOU = 2 };
 
 bool voice_xiaodou_wake(void) { return recognizer != NULL; }
 
@@ -297,11 +300,13 @@ static bool init_keyword(char *name) {
     samples = heap_caps_malloc(chunk * sizeof(*samples), MALLOC_CAP_SPIRAM);
     if (!samples || esp_mn_commands_alloc(mn, recognizer) != ESP_OK)
         return false;
-    // Register just the wake word. Competing reject-only commands also won
-    // on correctly spoken two-syllable prompts on the BOX.
-    if (esp_mn_commands_add(1, "xiao dou") != ESP_OK || esp_mn_commands_update())
+    // MultiNet scores a phrase, not a substring. Both forms wake the same
+    // session. A greeting alone must never open the microphone upstream.
+    if (esp_mn_commands_add(XIAODOU, "xiao dou") != ESP_OK ||
+        esp_mn_commands_add(HELLO_XIAODOU, "ni hao xiao dou") != ESP_OK ||
+        esp_mn_commands_update())
         return false;
-    mn->set_det_threshold(recognizer, 0.65f);
+    mn->set_det_threshold(recognizer, 0.35f);
     return true;
 }
 
@@ -315,11 +320,19 @@ static bool keyword_audio(const int16_t *pcm, int n) {
         if (used < chunk)
             continue;
         used = 0;
+        int64_t started = now_ms();
         esp_mn_state_t state = mn->detect(recognizer, samples);
+        wake_compute_ms += (unsigned)(now_ms() - started);
+        wake_audio_ms += chunk / 16; // 16 kHz mono
         if (state == ESP_MN_STATE_DETECTED) {
             esp_mn_results_t *r = mn->get_results(recognizer);
             ++wake_candidates;
-            bool matched = r && r->num && r->command_id[0] == 1;
+            int id = r && r->num ? r->command_id[0] : 0;
+            bool matched = id == XIAODOU || id == HELLO_XIAODOU;
+            if (matched) {
+                wake_phrase = id;
+                wake_score = (unsigned)(r->prob[0] * 1000);
+            }
             mn->clean(recognizer);
             if (matched)
                 return true;

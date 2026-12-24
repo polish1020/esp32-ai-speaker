@@ -242,6 +242,8 @@ void publish_status(const session_t *s, int vol, int light, bool sd, const char 
              "{\"board\":\"1.85C-BOX-V2\",\"version\":\"%s\",\"slot\":\"%s\","
              "\"pending\":%s,\"ip\":\"%s\",\"volume\":%d,\"brightness\":%d,"
              "\"audio_timing\":[%u,%u,%u,%u],\"tts\":[%u,%u,%u],\"wake_counts\":[%u,%u,%u],\"echo_skipped\":%u,\"flush_ms\":%u,\"touch\":[%u,%u,%u,%u],\"settings\":%s,"
+             "\"wake_audio_ms\":%u,\"wake_compute_ms\":%u,"
+             "\"wake_phrase\":%u,\"wake_score\":%u,"
              "\"local_counts\":[%u,%u,%u,%u],\"xiaodou_wake\":%s,"
              "\"provider\":\"%s\",\"state\":\"%s\",\"mic_peak\":%d,\"ref_peak\":%d,"
              "\"channels\":[%d,%d,%d,%d],\"dropped\":%u,\"max_queue\":%u,\"asr_starts\":%u,"
@@ -253,6 +255,8 @@ void publish_status(const session_t *s, int vol, int light, bool sd, const char 
              (unsigned)tts_sessions, (unsigned)tts_cues, (unsigned)tts_gaps,
              (unsigned)wake_vad, (unsigned)wake_candidates, (unsigned)wake_hits,
              (unsigned)echo_skipped, (unsigned)full_flush_ms, (unsigned)touch_polls, (unsigned)touch_reports, (unsigned)touch_errors, dial_taps(), dial_settings() ? "true" : "false",
+             (unsigned)wake_audio_ms, (unsigned)wake_compute_ms,
+             (unsigned)wake_phrase, (unsigned)wake_score,
              (unsigned)local_asr, (unsigned)local_models, (unsigned)local_tools, (unsigned)local_spoken,
              voice_xiaodou_wake() ? "true" : "false", provider_name(s->provider),
              phase_name(s->phase), (int)mic_peak, (int)ref_peak, (int)channel_peak[0],

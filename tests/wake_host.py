@@ -56,3 +56,51 @@ with tempfile.TemporaryDirectory() as tmp:
                    input=stubs + wake + cases, text=True, check=True)
     subprocess.run([exe], check=True)
 print("PASS: priority restored on cache hit, normal detection, silence and concurrent wake")
+
+# Run the actual chunk assembler and command dispatch, including stale results.
+keyword = src[src.index("static bool keyword_audio("):src.index("static bool wake_detected(")]
+labels = src[src.index("enum { XIAODOU"):src.index("bool voice_xiaodou_wake(")]
+mn_stub = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+typedef enum {ESP_MN_STATE_DETECTED, ESP_MN_STATE_TIMEOUT} esp_mn_state_t;
+typedef struct { int num, command_id[1]; float prob[1]; } esp_mn_results_t;
+static int16_t samples[512];
+static int chunk = 512, used, wake_candidates, wake_audio_ms, wake_compute_ms;
+static unsigned wake_phrase, wake_score;
+static int model, *recognizer = &model;
+static esp_mn_results_t result;
+static int64_t now_ms(void) { static int t; return t += 18; }
+static esp_mn_state_t detect(int *r, int16_t *buf) {
+    assert(r == recognizer && buf[0] == 3 && buf[511] == 4);
+    return ESP_MN_STATE_DETECTED;
+}
+static esp_mn_results_t *results(int *r) { assert(r == recognizer); return &result; }
+static void reset(int *r) { assert(r == recognizer); memset(&result, 0, sizeof result); }
+static struct {
+    esp_mn_state_t (*detect)(int *, int16_t *);
+    esp_mn_results_t *(*get_results)(int *);
+    void (*clean)(int *);
+} iface = {detect, results, reset}, *mn = &iface;
+"""
+mn_cases = r"""
+int main(void) {
+    int16_t raw[512] = {3, [511] = 4};
+    for (int id = 1; id <= 4; ++id) {
+        result = (esp_mn_results_t){id != 4, {id == 4 ? 1 : id}, {0.75f}};
+        assert(!keyword_audio(raw, 200));
+        assert(keyword_audio(raw + 200, 312) == (id <= 2));
+        assert(wake_phrase == (id == 1 ? 1u : 2u) && wake_score == 750);
+        assert(!used && wake_candidates == id && wake_audio_ms == 32 * id);
+        assert(wake_compute_ms == 18 * id);
+    }
+}
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    exe = Path(tmp) / "keyword"
+    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-x", "c", "-", "-o", exe],
+                   input=mn_stub + labels + keyword + mn_cases, text=True, check=True)
+    subprocess.run([exe], check=True)
+print("PASS: both wake IDs, unknown and empty results, chunk timing and scores")

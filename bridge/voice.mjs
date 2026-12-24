@@ -196,7 +196,12 @@ export function conversation({ send, ask, speak, fail, lookaheadMs = 0 }) {
 // Compare the BOX transcript with the audio actually sent, on the ASR sample
 // clock. A delayed final may arrive after playback has already finished.
 function speechWords(text) {
-  return text.toLowerCase().replace(/[0-9]/g, n => '零一二三四五六七八九'[n])
+  // Streaming ASR can emit 十七 before number normalization produces 17.
+  // Preserve leading zeroes and longer digit sequences such as identifiers.
+  return text.toLowerCase()
+    .replace(/(?<![0-9.])([1-9])([0-9])(?![0-9])/g, (_, tens, units) =>
+      (tens === '1' ? '' : tens) + '十' + (units === '0' ? '' : units))
+    .replace(/[0-9]/g, n => '零一二三四五六七八九'[n])
     .replace(/[^\p{L}\p{N}]/gu, '')
 }
 

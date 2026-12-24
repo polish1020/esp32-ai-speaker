@@ -51,6 +51,8 @@ void publish_status(const session_t *s, int vol, int light, bool sd, const char 
 void voice_init(void);
 void voice_standby(bool enable);
 extern atomic_uint wake_vad, wake_candidates, wake_hits;
+extern atomic_uint wake_audio_ms, wake_compute_ms;
+extern atomic_uint wake_phrase, wake_score;
 bool voice_xiaodou_wake(void);
 bool voice_start(uint32_t epoch, provider_t provider, bool keyword);
 bool cloud_configured(provider_t provider);
