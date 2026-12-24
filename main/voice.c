@@ -447,7 +447,7 @@ static bool wake_detected(const afe_fetch_result_t *frame, uint32_t epoch) {
         in_speech = true;
         used = 0;
         mn->clean(recognizer);
-        if (!epoch && frame->vad_cache_size)
+        if (frame->vad_cache_size)
             detected = keyword_audio(frame->vad_cache, frame->vad_cache_size / 2);
     }
     if (!detected && live == epoch)
@@ -456,19 +456,22 @@ static bool wake_detected(const afe_fetch_result_t *frame, uint32_t epoch) {
     return detected;
 }
 
-// AFE VAD can remain silent for an entire quiet name after a long idle.
-// Retain only the onset locally. The keyword model still decides both names.
-static bool idle_keyword(const afe_fetch_result_t *frame, unsigned peak) {
+// Retain only audio from this listening window. Never use the AFE's shared
+// cache, which can include speech from before the playback stream started.
+static bool keyword_frame(const afe_fetch_result_t *frame, unsigned peak, uint32_t epoch) {
     if (!recognizer)
         return false;
     int n = frame->data_size / 2;
     bool near_output = (uint32_t)now_ms() - last_output_ms < 1000;
-    if (!near_output && peak >= 56)
+    if (!epoch && !near_output && peak >= 56)
         hold_samples = 16 * 896;
     if (frame->vad_state != VAD_SPEECH && hold_samples <= 0) {
         in_speech = false;
-        int take = n < PRE_ROLL ? n : PRE_ROLL;
-        int keep = saved_samples < PRE_ROLL - take ? saved_samples : PRE_ROLL - take;
+        // During playback cover the 64 ms VAD onset plus one 32 ms frame.
+        // Limit the inference burst to less than the 128 ms catch-up budget.
+        int limit = epoch ? 16 * 96 : PRE_ROLL;
+        int take = n < limit ? n : limit;
+        int keep = saved_samples < limit - take ? saved_samples : limit - take;
         memmove(pre_roll, pre_roll + saved_samples - keep, keep * sizeof(*pre_roll));
         memcpy(pre_roll + keep, frame->data + n - take, take * sizeof(*pre_roll));
         saved_samples = keep + take;
@@ -481,7 +484,7 @@ static bool idle_keyword(const afe_fetch_result_t *frame, unsigned peak) {
     input.vad_cache = pre_roll;
     input.vad_cache_size = saved_samples * sizeof(*pre_roll);
     saved_samples = 0;
-    return wake_detected(&input, 0);
+    return wake_detected(&input, epoch);
 }
 
 static void process(void *arg) {
@@ -517,16 +520,17 @@ static void process(void *arg) {
             if (guarded) {
                 guarded = 0;
                 in_speech = false;
+                saved_samples = 0;
             }
             active_speech = false;
             fill = 0;
             silent_frames = 0;
             next_frame = 0;
-            if (idle_keyword(result, peak) && !live && post((speaker_event_t){.kind = WAKE, .value = 1}))
+            if (keyword_frame(result, peak, 0) && !live && post((speaker_event_t){.kind = WAKE, .value = 1}))
                 ++wake_hits;
             continue;
         }
-        saved_samples = hold_samples = 0;
+        hold_samples = 0;
         // Keep the ASR clock running with silence throughout actual playback,
         // including pauses between packets and the DAC/AFE tail. Only a local
         // name match can start a fresh turn. Tag it with both generation IDs.
@@ -534,7 +538,8 @@ static void process(void *arg) {
         bool playing = playing_stream == stream;
         bool mute = keyword_guard && recognizer &&
                     (playing || (uint32_t)now_ms() - last_output_ms < 240);
-        if (!mute || guarded != stream) {
+        if (!mute || guarded != stream || frame.epoch != epoch) {
+            saved_samples = 0;
             in_speech = false;
             silent_frames = 0;
             next_frame = 0;
@@ -558,7 +563,7 @@ static void process(void *arg) {
             } else if (playing) {
                 if (result->vad_state != VAD_SPEECH)
                     guard_quiet_ms += result->data_size / 32;
-                if (wake_detected(result, epoch))
+                if (keyword_frame(result, peak, epoch))
                     post((speaker_event_t){.kind = REWAKE, .epoch = epoch, .stream = stream});
             }
         }

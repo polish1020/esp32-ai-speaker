@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([exe], check=True)
 print("PASS: BOX speaker cancellation, crossfade, saturation and idle mix")
 
-wake = src[src.index("static bool wake_detected("):src.index("// AFE VAD can remain silent")]
+wake = src[src.index("static bool wake_detected("):src.index("static bool keyword_frame(")]
 stubs = r"""
 #include <assert.h>
 #include <stdint.h>
@@ -73,7 +73,8 @@ int main(void) {
     cache = 2;
     assert(!wake_detected(&f, 0) && calls == 5 && live && priority == AFE_PRIORITY);
     in_speech = false;
-    // During playback use just this frame, not the previous question in cache.
+    // Only the stream-scoped onset supplied by keyword_frame reaches here.
+    cache = 1; pcm = 0;
     assert(wake_detected(&f, 1) && calls == 6 && priority == AFE_PRIORITY);
     recognizer = NULL;
     assert(!wake_detected(&f, 0) && calls == 6 && priority == AFE_PRIORITY);
@@ -86,7 +87,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([exe], check=True)
 print("PASS: priority restored on cache hit, normal detection, silence and concurrent wake")
 
-idle = src[src.index("static bool idle_keyword("):src.index("static void process(")]
+idle = src[src.index("static bool keyword_frame("):src.index("static void process(")]
 idle_stubs = r"""
 #include <stdint.h>
 #include <stdbool.h>
@@ -103,7 +104,12 @@ typedef struct {
     int16_t *vad_cache, *data;
 } afe_fetch_result_t;
 static bool wake_detected(const afe_fetch_result_t *f, uint32_t epoch) {
-    assert(!epoch && f->vad_state==VAD_SPEECH);
+    assert(f->vad_state==VAD_SPEECH);
+    if (epoch) {
+        assert(epoch==7 && f->vad_cache==pre_roll);
+        assert(f->vad_cache_size==2*16*96 && f->vad_cache[0]==7 && f->vad_cache[1024]==9);
+        return true;
+    }
     if (!calls++) {
         assert(f->vad_cache_size==2*PRE_ROLL);
         assert(f->vad_cache[0]==3 && f->vad_cache[PRE_ROLL-512]==9);
@@ -117,18 +123,27 @@ int main(void) {
     afe_fetch_result_t f={.data_size=sizeof pcm, .data=pcm};
     for (int i=1;i<=9;i++) {
         pcm[0]=i;
-        assert(!idle_keyword(&f, 22));
+        assert(!keyword_frame(&f, 22, 0));
     }
-    assert(idle_keyword(&f, 70) && !saved_samples && !f.vad_state);
-    for(int i=0;i<27;i++) assert(idle_keyword(&f, 10));
-    assert(!idle_keyword(&f, 10));
+    assert(keyword_frame(&f, 70, 0) && !saved_samples && !f.vad_state);
+    for(int i=0;i<27;i++) assert(keyword_frame(&f, 10, 0));
+    assert(!keyword_frame(&f, 10, 0));
     last_output_ms=1500;
-    assert(!idle_keyword(&f, 128));
+    assert(!keyword_frame(&f, 128, 0));
     saved_samples=0;
     f.vad_state=VAD_SPEECH;
-    assert(idle_keyword(&f, 30));
+    assert(keyword_frame(&f, 30, 0));
+    f.vad_state=0;
+    last_output_ms=0;
+    f.vad_cache=pcm; f.vad_cache_size=sizeof pcm;
+    for (int i=1;i<=9;i++) {
+        pcm[0]=i;
+        assert(!keyword_frame(&f, 200, 7) && !hold_samples);
+    }
+    f.vad_state=VAD_SPEECH;
+    assert(keyword_frame(&f, 120, 7) && !saved_samples);
     recognizer=false;
-    assert(!idle_keyword(&f, 90));
+    assert(!keyword_frame(&f, 90, 0));
 }
 """
 with tempfile.TemporaryDirectory() as tmp:
@@ -234,7 +249,6 @@ typedef struct { int kind, value; uint32_t epoch, stream; } speaker_event_t;
 typedef struct { int ret_value, data_size, vad_state; int16_t *data; } afe_fetch_result_t;
 static unsigned live=4, stream_id=9, playing_stream=9, last_output_ms, active_provider=AGENT;
 static int saved_samples, hold_samples;
-#define idle_keyword(f, peak) false
 static unsigned afe_peak, processed_samples, wake_hits, guarded_samples, dropped_frames;
 static unsigned guard_late_ms, guard_quiet_ms;
 static unsigned queued_frames, backlog_max, ref_peak, hits;
@@ -275,7 +289,8 @@ static bool post(speaker_event_t e) {
     ++hits;
     return true;
 }
-static bool wake_detected(afe_fetch_result_t *f, uint32_t epoch) {
+static bool keyword_frame(afe_fetch_result_t *f, unsigned peak, uint32_t epoch) {
+    assert(peak == (unsigned)t);
     assert(epoch==4 && (t<=30||t>=45));
     return f->data[0]==17;
 }
