@@ -34,6 +34,27 @@ def exact(conn, n):
     return bytes(data)
 
 
+def selectable(row):
+    return (row["state"] == "Idle" and row["afe"] and not row["pending"]
+            and ops.version(row["version"]) >= (0, 4, 20))
+
+
+def queue_selection(target):
+    rows = ops.latest(1)
+    now = int(time.time())
+    if target not in ("agent", "local") or not rows or not 0 <= now - rows[-1][1] <= 45:
+        raise ValueError("Need a supported target and recent report")
+    _, _, row = rows[-1]
+    if not selectable(row) or "diag" not in row or row["provider"] == target:
+        raise ValueError("Need a confirmed idle BOX on another provider")
+    epoch = row["diag"]["epoch"]
+    expires = now + 60
+    text = f"box-select-v1 {row['boot']} {epoch} {target} {expires}"
+    sig = ops.openssl("dgst", "-sha256", "-sign", KEYS / "sign.pem", data=text.encode())
+    cmd = dict(select=target, boot=row["boot"], epoch=epoch, expires=expires, sig=sig.hex())
+    ops.atomic(ops.CONFIG / "select.json", json.dumps(cmd).encode())
+
+
 def transfer(conn, token):
     # Authenticate this TLS session without transmitting the provisioning token.
     nonce = secrets.token_bytes(32)
@@ -56,6 +77,13 @@ def transfer(conn, token):
                         and row["state"] != "Idle"
                         and stop.get("epoch") == (diag or {}).get("epoch")):
                     answer = stop
+        if not answer and diag and selectable(row):
+            path = ops.CONFIG / "select.json"
+            if path.exists():
+                cmd = json.loads(path.read_bytes())
+                if (cmd["boot"] == row["boot"] and cmd["epoch"] == diag["epoch"]
+                        and cmd["select"] != row["provider"] and time.time() < cmd["expires"]):
+                    answer = cmd
         data = json.dumps(answer).encode()
     elif kind == b"I" and length == 64:
         digest = exact(conn, length).decode("ascii")
@@ -122,6 +150,9 @@ def profile(voice=False):
 def main():
     if sys.argv[1:] == ["serve"]:
         serve()
+    elif len(sys.argv) == 3 and sys.argv[1] == "select":
+        queue_selection(sys.argv[2])
+        print("Queued for 60 seconds. Verify provider and epoch in the next reports.")
     elif sys.argv[1:] == ["stop"]:
         _, ts, row = ops.latest(1)[-1]
         if time.time() - ts > 45 or row["pending"] or row["state"] == "Idle":
@@ -136,7 +167,7 @@ def main():
     elif sys.argv[1:2] in (["logs"], ["status"], ["publish"], ["confirm"], ["withdraw"]):
         ops.main()
     else:
-        raise SystemExit("Use status, logs, publish, confirm, withdraw or stop")
+        raise SystemExit("Use status, logs, publish, confirm, withdraw, select or stop")
 
 
 if __name__ == "__main__":

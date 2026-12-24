@@ -16,6 +16,8 @@
 QueueHandle_t events;
 atomic_int agent_voice = 8;
 static session_t session;
+static bool remote_selection;
+static provider_t saved_provider;
 static nvs_handle_t prefs;
 static bool sd, ready;
 static char address[24] = "Offline";
@@ -168,6 +170,18 @@ static void handle(speaker_event_t e) {
         } else
             message("音色设置失败");
         break;
+    case REMOTE_SELECT:
+        // A wake or a local change can race the WSS check, even at epoch zero.
+        if (e.epoch != session.epoch || session.phase != IDLE || dial_settings() ||
+            !ready || !ops_healthy() || control_pending() || control_updating() ||
+            time(NULL) >= e.expires || !ops_selection_live(e.value) || !cloud_configured(e.value))
+            break;
+        if (!remote_selection)
+            saved_provider = session.provider;
+        remote_selection = saved_provider != e.value;
+        session_switch(&session, e.value);
+        message(service_name(e.value));
+        break;
     case SELECT:
         if (session.provider != e.value) {
             bool resume = session.phase != IDLE;
@@ -176,6 +190,7 @@ static void handle(speaker_event_t e) {
                 message(setup_hint(e.value));
                 break;
             }
+            remote_selection = false;
             voice_stop();
             device_tools_cancel();
             session_switch(&session, e.value);
@@ -274,6 +289,11 @@ static void poll_device_call(void) {
 }
 
 static void tick(void) {
+    if (remote_selection && session.phase == IDLE && !ops_selection_live(session.provider)) {
+        remote_selection = false;
+        session_switch(&session, saved_provider);
+        message(service_name(saved_provider));
+    }
     time_t t = time(NULL);
     struct tm local;
     localtime_r(&t, &local);

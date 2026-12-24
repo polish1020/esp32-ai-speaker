@@ -93,6 +93,7 @@ def main():
     parser.add_argument("--private-ip", action="store_true", help="Use the temporary BOX service")
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("stop")
+    sub.add_parser("select").add_argument("provider", choices=("agent", "local"))
     sub.add_parser("status")
     sub.add_parser("withdraw")
     sub.add_parser("logs").add_argument("-n", type=int, default=10)
@@ -117,9 +118,11 @@ def main():
             parser.error("Rebuild the expected version before publishing")
         print(upload(a, image, run))
         return
-    if a.action == "stop" and not a.private_ip:
-        parser.error("stop requires --private-ip")
+    if a.action in ("stop", "select") and not a.private_ip:
+        parser.error(f"{a.action} requires --private-ip")
     cmd = admin(a) + " " + a.action
+    if a.action == "select":
+        cmd += " " + a.provider
     if a.action == "confirm":
         if not re.fullmatch("[0-9a-f]{16}", a.boot):
             parser.error("Use the current trial boot ID")

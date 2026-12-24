@@ -12,6 +12,7 @@ typedef enum {
     BACKLIGHT,
     VOLUME,
     SELECT,
+    REMOTE_SELECT,
     SET_VOICE,
     ONLINE,
     OFFLINE,
@@ -30,7 +31,7 @@ typedef enum {
 typedef struct {
     event_kind_t kind;
     int value;
-    uint32_t epoch, stream;
+    uint32_t epoch, stream, expires;
     char text[128];
 } speaker_event_t;
 extern QueueHandle_t events;
@@ -45,6 +46,7 @@ extern atomic_uint wake_vad, wake_candidates, wake_hits;
 bool voice_xiaodou_wake(void);
 bool voice_start(uint32_t epoch, provider_t provider, bool keyword);
 bool cloud_configured(provider_t provider);
+bool agent_visit_probe(void);
 extern atomic_int channel_peak[4], agent_voice;
 #define VOICE_COUNT 9
 extern atomic_uint dropped_frames, interruptions, backlog_max;

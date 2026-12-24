@@ -161,6 +161,35 @@ static bool send_text(esp_websocket_client_handle_t ws, const char *text) {
     return esp_websocket_client_send_text(ws, text, n, pdMS_TO_TICKS(800)) == n;
 }
 
+// The BOX gateway authenticates before HTTP 101. No session.create, mic or TTS.
+bool agent_visit_probe(void) {
+    char url[64];
+    const char *cert = ops_voice_visit(url, sizeof url);
+    if (!cert || !agent_header[0])
+        return false;
+    esp_websocket_client_config_t cfg = {
+        .uri = url, .headers = agent_header, .cert_pem = cert,
+        .disable_auto_reconnect = true, .task_stack = 10240,
+        .buffer_size = 4096, .network_timeout_ms = 6000};
+    esp_websocket_client_handle_t ws = esp_websocket_client_init(&cfg);
+    if (!ws)
+        return false;
+    bool connected = false;
+    if (esp_websocket_client_start(ws) == ESP_OK) {
+        int64_t deadline = now_ms() + 7000;
+        while (now_ms() < deadline && !live) {
+            if (esp_websocket_client_is_connected(ws)) {
+                connected = true;
+                esp_websocket_client_close(ws, pdMS_TO_TICKS(800));
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(25));
+        }
+    }
+    esp_websocket_client_destroy(ws);
+    return connected;
+}
+
 static void run_session(uint32_t epoch) {
     bool agent = active_provider == AGENT;
     if (live != epoch)

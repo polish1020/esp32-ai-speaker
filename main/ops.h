@@ -3,6 +3,7 @@
 #include "nvs.h"
 
 void ops_init(void);
+bool ops_selection_live(provider_t target);
 const char *ops_voice_visit(char *url, size_t size);
 bool ops_save_visit(const char *json);
 void ops_log(const char *name);

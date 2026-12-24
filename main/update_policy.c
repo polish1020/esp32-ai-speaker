@@ -51,6 +51,15 @@ bool update_manifest(char *out, size_t cap, const char *v, const char *current, 
     return n > 0 && (size_t)n < cap;
 }
 
+bool selection_message(char *out, size_t cap, const char *boot, uint32_t epoch,
+                       const char *target, int64_t expires, int64_t now) {
+    if (!target || (strcmp(target, "agent") && strcmp(target, "local")) ||
+        expires <= now || expires > now + 62)
+        return false;
+    int n = snprintf(out, cap, "box-select-v1 %s %" PRIu32 " %s %" PRId64, boot, epoch, target, expires);
+    return n > 0 && (size_t)n < cap;
+}
+
 bool update_confirmable(bool pending, bool healthy, int uptime, const char *boot, const char *ack) {
     return pending && healthy && uptime >= 20 && ack && strlen(boot) == 16 && !strcmp(boot, ack);
 }

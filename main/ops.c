@@ -169,6 +169,10 @@ static bool direct(void) {
     return visit.until && now >= 1704067200 && now < visit.until;
 }
 
+bool ops_selection_live(provider_t target) {
+    return direct() && (target == LOCAL || time(NULL) < voice_visit.until);
+}
+
 static bool transfer(esp_tls_t *tls, void *buffer, int length, bool write) {
     uint8_t *p = buffer;
     while (length > 0) {
@@ -321,6 +325,25 @@ static void process(cJSON *obj, state_t s) {
     if (control_pending()) {
         if (update_confirmable(s.pending, s.healthy, now_ms() / 1000, boot, field(obj, "confirm")))
             control_confirm();
+        return;
+    }
+    const char *target = field(obj, "select");
+    if (target) {
+        // Bind the signature to our own boot and current conversation generation.
+        // Switching or starting a conversation advances epoch and invalidates retries.
+        cJSON *expiry = cJSON_GetObjectItemCaseSensitive(obj, "expires");
+        char msg[96];
+        if (s.pending || !s.healthy || s.settings || s.phase != IDLE || !direct() ||
+            !cJSON_IsNumber(expiry) || expiry->valuedouble != expiry->valueint ||
+            !selection_message(msg, sizeof msg, boot, s.epoch, target, expiry->valueint, time(NULL)) ||
+            !verify(msg, field(obj, "sig")))
+            return;
+        provider_t next = !strcmp(target, "agent") ? AGENT : LOCAL;
+        if (s.provider == next || !cloud_configured(next) || !ops_selection_live(next) ||
+            (next == AGENT && !agent_visit_probe()))
+            return;
+        post((speaker_event_t){.kind = REMOTE_SELECT, .value = next, .epoch = s.epoch,
+                               .expires = expiry->valueint});
         return;
     }
     cJSON *stop = cJSON_GetObjectItemCaseSensitive(obj, "stop");

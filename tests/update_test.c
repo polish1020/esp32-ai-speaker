@@ -44,5 +44,12 @@ int main(void) {
     assert(!update_confirmable(false, true, 21, boot, boot));
     assert(!update_confirmable(true, false, 21, boot, boot));
     assert(!update_confirmable(true, true, 25, boot, "0000000000000000"));
+    assert(selection_message(msg, sizeof msg, boot, 0, "agent", 2000000060, 2000000000));
+    assert(!strcmp(msg, "box-select-v1 0123456789abcdef 0 agent 2000000060"));
+    assert(selection_message(msg, sizeof msg, boot, 4, "local", 2000000060, 2000000001));
+    assert(!strcmp(msg, "box-select-v1 0123456789abcdef 4 local 2000000060"));
+    assert(!selection_message(msg, sizeof msg, boot, 0, "wake", 2000000060, 2000000000));
+    assert(!selection_message(msg, sizeof msg, boot, 0, "local", 2000000060, 2000000060));
+    assert(!selection_message(msg, sizeof msg, boot, 0, "agent", 2000000063, 2000000000));
     puts("OTA policy passed");
 }

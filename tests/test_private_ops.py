@@ -124,6 +124,46 @@ class PrivateOpsTest(unittest.TestCase):
         with patch("time.time", return_value=answer["expires"]):
             self.assertEqual(self.report(row), {})
 
+    def test_switch_is_signed_for_one_idle_epoch(self):
+        visit.ops.init()
+        row = dict(sample(), version="0.4.20", provider="local", diag=dict(self.diag, epoch=0))
+        self.assertEqual(self.report(row), {})
+        with patch.object(visit, "KEYS", self.root), patch("sys.argv", ["private_ops.py", "select", "agent"]):
+            visit.main()
+        cmd = self.report(row)
+        self.assertEqual(cmd["select"], "agent")
+        self.assertEqual(self.report(row), cmd)
+        pub = visit.ops.openssl("pkey", "-in", self.root / "sign.pem", "-pubout")
+        (self.root / "pub.pem").write_bytes(pub)
+        (self.root / "sig").write_bytes(bytes.fromhex(cmd["sig"]))
+        for provider in ("agent", "local"):
+            payload = f"box-select-v1 {row['boot']} 0 {provider} {cmd['expires']}"
+            check = subprocess.run(["openssl", "dgst", "-sha256", "-verify", self.root / "pub.pem",
+                                    "-signature", self.root / "sig"], input=payload.encode(), capture_output=True)
+            self.assertEqual(check.returncode == 0, provider == "agent")
+        for change in (dict(boot="f"*16), dict(afe=False), dict(state="Listening"), dict(pending=True),
+                       dict(version="0.4.19"), dict(provider="agent"), dict(diag=self.diag)):
+            self.assertEqual(self.report(dict(row, **change)), {})
+        with patch("time.time", return_value=cmd["expires"]):
+            self.assertEqual(self.report(row), {})
+
+    def test_switch_rejects_unsafe_requests(self):
+        row = dict(sample(), version="0.4.20", provider="agent", diag=self.diag)
+        for change in (dict(state="Speaking"), dict(pending=True), dict(afe=False),
+                       dict(provider="local"), dict(version="0.4.19"), dict(diag=None)):
+            self.report(dict(row, **change))
+            with self.assertRaises(ValueError):
+                visit.queue_selection("local")
+        self.report(row)
+        with self.assertRaises(ValueError):
+            visit.queue_selection("wake")
+        with patch("time.time", return_value=time.time()+46), self.assertRaises(ValueError):
+            visit.queue_selection("local")
+        with patch("sys.argv", ["cloud_ops", "--instance", "test", "--private-ip", "select", "local"]), \
+                patch.object(cloud_ops, "run", return_value="ok") as run:
+            cloud_ops.main()
+        self.assertEqual(run.call_args.args[1], "python3 -I /opt/box-visit/private_ops.py select local")
+
     def test_image_bound_to_live_release(self):
         image = b"fake firmware" * 5000
         digest = sha256(image).hexdigest()
