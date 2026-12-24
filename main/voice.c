@@ -414,9 +414,10 @@ static bool keyword_audio(const int16_t *pcm, int n) {
             if (id == XIAODOU || id == HELLO_XIAODOU) {
                 wake_phrase = id;
                 wake_score = (unsigned)(r->prob[0] * 1000);
-                // A recent loudspeaker tail can resemble the short name.
-                // Only accept quieter short candidates away from playback.
-                matched = r->prob[0] >= (id == XIAODOU ? (quiet ? 0.17f : 0.35f) : 0.10f);
+                // A name during playback only resets the current turn. Keep
+                // the stricter tail gate when it would start a new session.
+                float threshold = quiet ? 0.15f : live ? 0.28f : 0.35f;
+                matched = r->prob[0] >= (id == XIAODOU ? threshold : 0.10f);
             }
             mn->clean(recognizer);
             if (matched)

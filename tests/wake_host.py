@@ -195,20 +195,22 @@ int main(void) {
     last_output_ms = (uint32_t)now_ms() - 1000;
     result = (esp_mn_results_t){1, {XIAODOU}, {0.223f}};
     assert(keyword_audio(raw, 512));
-    result = (esp_mn_results_t){1, {XIAODOU}, {0.169f}};
+    result = (esp_mn_results_t){1, {XIAODOU}, {0.149f}};
     assert(!keyword_audio(raw, 512));
     raw[1] = raw[2] = 0;
     raw[3] = 128;
     expected_gain = 32;
-    result = (esp_mn_results_t){1, {XIAODOU}, {0.178f}};
+    result = (esp_mn_results_t){1, {XIAODOU}, {0.158f}};
     assert(keyword_audio(raw, 512));
     live = 1;
     expected_gain = 16;
-    result = (esp_mn_results_t){1, {XIAODOU}, {0.178f}};
+    result = (esp_mn_results_t){1, {XIAODOU}, {0.279f}};
     assert(!keyword_audio(raw, 512));
+    result = (esp_mn_results_t){1, {XIAODOU}, {0.303f}};
+    assert(keyword_audio(raw, 512));
     live = 0;
     last_output_ms = (uint32_t)now_ms();
-    result = (esp_mn_results_t){1, {XIAODOU}, {0.223f}};
+    result = (esp_mn_results_t){1, {XIAODOU}, {0.303f}};
     assert(!keyword_audio(raw, 512));
 }
 """
