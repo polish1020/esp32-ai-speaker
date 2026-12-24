@@ -70,6 +70,11 @@ int main(void) {
     assert(local_action("结束对话") == NO_ACTION);
     assert(adjust_level(6, -10, 5) == 5);
     assert(adjust_level(99, 10, 0) == 100);
+    int level = 35;
+    for (int i = 0; i < 3; i++)
+        level = adjust_level(level, 5, 0);
+    assert(level == 50);
+    assert(adjust_level(adjust_level(98, 5, 0), -5, 0) == 95);
     assert(local_switch("切换到本地小豆。") == LOCAL);
     assert(local_switch("切换到云端小豆") == AGENT);
     assert(local_switch("不要切换到本地小豆") == -1);

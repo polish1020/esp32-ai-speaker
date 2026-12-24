@@ -9,4 +9,5 @@ void dial_message(const char *text);
 void dial_update(const session_t *session, const struct tm *local, bool online, int volume, int light);
 void dial_meter(int mic, int reference);
 bool dial_settings(void);
+bool dial_needs_update(void);
 unsigned dial_taps(void);

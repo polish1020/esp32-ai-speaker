@@ -20,7 +20,31 @@
 #include <time.h>
 #include <stdio.h>
 
-extern atomic_uint touch_errors;
+#include "freertos/idf_additions.h"
+#include "esp_wifi.h"
+#include "esp_heap_caps.h"
+extern atomic_uint touch_errors, touch_polls, touch_reports, full_flush_ms;
+atomic_uint ui_max_ms;
+
+// Interval utilization, not a lifetime average. ESP timer and idle counters
+// wrap modulo 2^32. Discard the first sample and long gaps.
+static void utilization(unsigned busy[2]) {
+    busy[0] = busy[1] = 101;
+#if CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER && !CONFIG_FREERTOS_SMP && !CONFIG_FREERTOS_UNICORE
+    static uint32_t last[2];
+    static int64_t stamp;
+    int64_t now = esp_timer_get_time();
+    for (int core = 0; core < 2; ++core) {
+        uint32_t idle = ulTaskGetIdleRunTimeCounterForCore(core);
+        if (stamp && now-stamp >= 1000000 && now-stamp < 120000000) {
+            uint64_t percent = ((uint64_t)(idle-last[core])*100 + (now-stamp)/2)/(now-stamp);
+            busy[core] = percent < 100 ? 100 - percent : 0;
+        }
+        last[core] = idle;
+    }
+    stamp = now;
+#endif
+}
 voice_trace_t voice_trace;
 #define BATCH 24
 typedef struct {
@@ -413,19 +437,29 @@ static bool heartbeat(state_t s) {
     int n = 0;
     bool ok;
     if (direct()) {
+        unsigned cpu[2];
+        utilization(cpu);
+        int rssi = 0;
+        if (esp_wifi_sta_get_rssi(&rssi) != ESP_OK || rssi > 0 || rssi < -127)
+            rssi = 0;
         int extra = snprintf(report + pos, sizeof report - pos,
             "],\"diag\":{\"epoch\":%u,\"wake\":%u,\"echo_skipped\":%u,\"tts\":%u,"
             "\"gaps\":%u,\"dac_ms\":%u,\"dac_errors\":%u,\"touch_errors\":%u,"
             "\"asr\":%u,\"models\":%u,\"tools\":%u,\"spoken\":%u,"
             "\"vad\":%u,\"candidates\":%u,\"speech\":%u,\"joined_ms\":%u,\"start_ms\":%u,"
-            "\"final_ms\":%u,\"text_ms\":%u,\"pcm_ms\":%u,\"farewell_ms\":%u,\"exits\":%u}}",
+            "\"final_ms\":%u,\"text_ms\":%u,\"pcm_ms\":%u,\"farewell_ms\":%u,\"exits\":%u,"
+            "\"cpu0\":%u,\"cpu1\":%u,\"ui_ms\":%u,\"flush_ms\":%u,\"polls\":%u,"
+            "\"press\":%u,\"rssi_loss\":%u,\"backlog\":%u,\"internal\":%u}}",
             (unsigned)s.epoch, (unsigned)wake_hits, (unsigned)echo_skipped, (unsigned)tts_sessions,
             (unsigned)tts_gaps, (unsigned)dac_interval_ms, (unsigned)dac_errors, (unsigned)touch_errors,
             (unsigned)local_asr, (unsigned)local_models, (unsigned)local_tools, (unsigned)local_spoken,
             (unsigned)wake_vad, (unsigned)wake_candidates, (unsigned)voice_trace.speech,
             (unsigned)voice_trace.joined, (unsigned)voice_trace.start, (unsigned)voice_trace.final,
             (unsigned)voice_trace.text, (unsigned)voice_trace.pcm, (unsigned)voice_trace.farewell,
-            (unsigned)voice_trace.exits);
+            (unsigned)voice_trace.exits, cpu[0], cpu[1], (unsigned)atomic_exchange(&ui_max_ms, 0),
+            (unsigned)full_flush_ms, (unsigned)touch_polls, (unsigned)touch_reports,
+            (unsigned)-rssi, (unsigned)backlog_max,
+            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
         if (extra < 0 || extra >= sizeof report - pos)
             return false;
         esp_tls_t *tls = open_direct(NULL, &n);

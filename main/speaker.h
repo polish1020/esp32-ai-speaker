@@ -26,6 +26,7 @@ typedef enum {
     LOCAL_READ,
     LOCAL_SET_VOLUME,
     LOCAL_SET_LIGHT,
+    VOLUME_STEP, LIGHT_STEP,
     VOICE_READY
 } event_kind_t;
 typedef struct {

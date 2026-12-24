@@ -112,7 +112,8 @@ class PrivateOpsTest(unittest.TestCase):
     def test_voice_trace_is_numeric_and_backward_compatible(self):
         trace = dict.fromkeys("vad candidates speech joined_ms start_ms final_ms text_ms pcm_ms farewell_ms exits".split(), 20)
         extended = {**self.diag, **trace}
-        for diag in (self.diag, extended):
+        perf = dict.fromkeys("cpu0 cpu1 ui_ms flush_ms polls press rssi_loss backlog internal".split(), 5)
+        for diag in (self.diag, extended, {**extended, **perf}):
             self.assertEqual(self.report(dict(sample(), diag=diag)), {})
             self.assertEqual(visit.ops.latest(1)[0][2]["diag"], diag)
         for bad in (dict(self.diag, vad=2), dict(extended, text_ms="no"),

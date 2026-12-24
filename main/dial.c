@@ -20,6 +20,8 @@ static bool busy, online, open;
 static int volume, light, level, frame;
 static uint32_t changed, last_frame, touched;
 static unsigned taps;
+static bool menu_changed;
+bool dial_needs_update(void) { return menu_changed; }
 static lv_point_t down;
 static char words[128];
 
@@ -121,6 +123,7 @@ static void menu(bool visible) {
     if (open == visible)
         return;
     open = visible;
+    menu_changed = true;
     touched = lv_tick_get();
     show(settings, open);
     show(clock_text, !open && phase == IDLE);
@@ -156,8 +159,8 @@ static void touch(lv_event_t *ev) {
             callback(DIAL_PROVIDER, 0);
         else if (p.y >= 146 && p.y < 273 && (p.x < 102 || p.x > 258)) {
             bool sound = p.y < 210;
-            int next = adjust_level(sound ? volume : light, p.x < 102 ? -5 : 5, sound ? 0 : 5);
-            callback(sound ? DIAL_VOLUME : DIAL_LIGHT, next);
+            // The display may still show the previous value during a burst of taps.
+            callback(sound ? DIAL_VOLUME : DIAL_LIGHT, p.x < 102 ? -5 : 5);
         }
     } else if (phase == IDLE && p.y >= 253 && abs(p.x - 180) < 45)
         menu(true);
@@ -212,8 +215,17 @@ void dial_message(const char *text) {
 
 void dial_update(const session_t *s, const struct tm *local, bool connected, int vol, int brightness) {
     char buf[96];
-    bool redraw = phase != s->phase || busy != s->working || online != connected ||
-                  (open && (volume != vol || light != brightness));
+    menu_changed = false;
+    bool redraw = phase != s->phase || busy != s->working || online != connected;
+    if (open && !redraw) {
+        for (int i = 0; i < 2; i++) {
+            if (i ? light == brightness : volume == vol)
+                continue;
+            int y = 177 + i*65;
+            lv_area_t bar = {105, y+10, 255, y+18};
+            lv_obj_invalidate_area(screen, &bar);
+        }
+    }
     phase = s->phase;
     busy = s->working;
     online = connected;

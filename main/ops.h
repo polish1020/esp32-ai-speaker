@@ -7,6 +7,7 @@ typedef struct {
     atomic_uint joined, start, final, text, pcm, farewell, exits, speech;
 } voice_trace_t;
 extern voice_trace_t voice_trace;
+extern atomic_uint ui_max_ms;
 void ops_init(void);
 bool ops_selection_live(provider_t target);
 const char *ops_voice_visit(char *url, size_t size);

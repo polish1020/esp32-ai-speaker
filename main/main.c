@@ -62,13 +62,17 @@ static void touch_action(dial_action_t action, int value) {
     case DIAL_TAP: e.kind = session.phase == IDLE ? WAKE : STOP; break;
     case DIAL_TONE: e.kind = TONE; break;
     case DIAL_PROVIDER: e.kind = SELECT; e.value = next_provider(); break;
-    case DIAL_VOLUME: e.kind = VOLUME; break;
-    case DIAL_LIGHT: e.kind = BACKLIGHT; break;
+    case DIAL_VOLUME: e.kind = VOLUME_STEP; break;
+    case DIAL_LIGHT: e.kind = LIGHT_STEP; break;
     }
     post(e);
 }
 
-static void message(const char *text) { dial_message(text); }
+static bool ui_dirty;
+static void message(const char *text) {
+    dial_message(text);
+    ui_dirty = true;
+}
 
 static bool save(const char *name, uint8_t v) {
     if (nvs_set_u8(prefs, name, v) != ESP_OK || nvs_commit(prefs) != ESP_OK) {
@@ -158,6 +162,14 @@ static void handle(speaker_event_t e) {
         test_tone();
         message("");
         break;
+    case VOLUME_STEP:
+    case LIGHT_STEP: {
+        bool sound = e.kind == VOLUME_STEP;
+        int next = adjust_level(sound ? volume : brightness, e.value, sound ? 0 : 5);
+        if (set_level(sound ? VOLUME : BACKLIGHT, next))
+            message("设置失败");
+        break;
+    }
     case BACKLIGHT:
     case VOLUME:
         if (set_level(e.kind, e.value))
@@ -333,8 +345,14 @@ void app_main(void) {
     control_init();
     voice_init();
     vTaskPrioritySet(NULL, 4);
-    int64_t next = 0;
+    int64_t next = 0, previous = 0;
     for (;;) {
+        int64_t now = now_ms();
+        if (previous && now - previous > ui_max_ms)
+            ui_max_ms = now - previous;
+        previous = now;
+        session_t before = session;
+        int last_vol = volume, last_light = brightness;
         speaker_event_t event;
         for (int i = 0; i < 12 && xQueueReceive(events, &event, 0); i++)
             handle(event);
@@ -348,7 +366,13 @@ void app_main(void) {
         if (session.phase == IDLE)
             control_voice(false);
         control_poll();
-        if (now_ms() >= next) {
+        // React on the first loop after input. The periodic tick only maintains
+        // clock/status and expiring captions. Coalesce multiple queued events.
+        if (ui_dirty || dial_needs_update() ||
+            before.phase != session.phase || before.working != session.working ||
+            before.provider != session.provider || last_vol != volume || last_light != brightness ||
+            now_ms() >= next) {
+            ui_dirty = false;
             tick();
             next = now_ms() + 180;
         }
