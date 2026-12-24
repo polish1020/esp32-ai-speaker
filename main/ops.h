@@ -1,6 +1,7 @@
 #pragma once
 #include "speaker.h"
 #include "nvs.h"
+#include <time.h>
 
 // Milliseconds since boot. Numeric-only diagnostics on the paired IP transport.
 typedef struct {
@@ -12,6 +13,7 @@ void ops_init(void);
 void ops_network(bool online);
 bool ops_selection_live(provider_t target);
 const char *ops_voice_visit(char *url, size_t size);
+const char *ops_tool_visit(const char *ip, char *url, size_t size, time_t *until);
 bool ops_save_visit(const char *json);
 void ops_log(const char *name);
 void ops_snapshot(const session_t *s, bool pending, bool healthy);

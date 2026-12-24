@@ -1,4 +1,5 @@
 #include "device_tools.h"
+#include "ops.h"
 #include "freertos/event_groups.h"
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
@@ -16,7 +17,11 @@ typedef struct {
 
 static QueueHandle_t incoming, outgoing;
 static atomic_uint generation;
-static atomic_bool running;
+static atomic_bool running, connected;
+static char paired_ip[16];
+static time_t valid_until;
+
+bool device_tools_online(void) { return connected && running; }
 static char uri[160], headers[96], nonce[33], frame[512];
 static size_t used;
 static int last_id;
@@ -113,7 +118,8 @@ void device_tools_reply(const device_call_t *req, const char *error, const sessi
 }
 
 bool device_tools_next(device_call_t *req) {
-    if (!incoming || !xQueueReceive(incoming, req, 0) || !running || req->generation != generation)
+    if (!incoming || !xQueueReceive(incoming, req, 0) || !running || req->generation != generation ||
+        (valid_until && time(NULL) >= valid_until))
         return false;
     if (req->generation == last_reply.generation && req->id <= last_id) {
         if (req->id == last_id)
@@ -142,9 +148,16 @@ static bool send_frame(esp_websocket_client_handle_t ws, const char *msg) {
 }
 
 static bool connect_once(void) {
+    const char *pin = NULL;
+    if (paired_ip[0]) {
+        pin = ops_tool_visit(paired_ip, uri, sizeof uri, &valid_until);
+        if (!pin)
+            return false;
+    }
     esp_websocket_client_config_t cfg = {.uri = uri,
                                          .headers = headers,
-                                         .crt_bundle_attach = esp_crt_bundle_attach,
+                                         .cert_pem = pin,
+                                         .crt_bundle_attach = pin ? NULL : esp_crt_bundle_attach,
                                          .disable_auto_reconnect = true,
                                          .buffer_size = 1024,
                                          .task_stack = 7168,
@@ -171,7 +184,9 @@ static bool connect_once(void) {
                  "\"tools\":[\"get_status\",\"set_volume\",\"set_brightness\",\"stop\"]}",
                  nonce);
         if (running && esp_websocket_client_is_connected(ws) && send_frame(ws, buf)) {
-            while (running && esp_websocket_client_is_connected(ws)) {
+            connected = true;
+            while (running && esp_websocket_client_is_connected(ws) &&
+                   (!valid_until || time(NULL) < valid_until)) {
                 reply_t r;
                 if (!xQueueReceive(outgoing, &r, pdMS_TO_TICKS(250)) || r.generation != generation)
                     continue;
@@ -181,6 +196,7 @@ static bool connect_once(void) {
             }
         }
     }
+    connected = false;
     running = false;
     if (started)
         esp_websocket_client_stop(ws);
@@ -226,7 +242,11 @@ void device_tools_init(void) {
     if (!ok || !host[0] || strspn(host, "abcdefghijklmnopqrstuvwxyz0123456789-.") != strlen(host) ||
         strlen(secret) != 64 || strspn(secret, "0123456789abcdef") != 64)
         return;
-    snprintf(uri, sizeof uri, "wss://%s/speaker/v1", host);
+    if (strspn(host, "0123456789.") == strlen(host)) {
+        if (strlcpy(paired_ip, host, sizeof paired_ip) >= sizeof paired_ip)
+            return;
+    } else
+        snprintf(uri, sizeof uri, "wss://%s/speaker/v1", host);
     snprintf(headers, sizeof headers, "Authorization: Bearer %s\r\n", secret);
     wifi = xEventGroupCreate();
     incoming = xQueueCreate(1, sizeof(device_call_t));

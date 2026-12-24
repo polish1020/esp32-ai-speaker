@@ -191,6 +191,19 @@ const char *ops_voice_visit(char *url, size_t size) {
     return n > 0 && n < size ? voice_visit.cert : NULL;
 }
 
+// A literal IPv4 tool pairing via USB opts into the same signed TLS endpoint.
+// Never forward the separate device key to a different profile or a public CA.
+const char *ops_tool_visit(const char *ip, char *url, size_t size, time_t *until) {
+    time_t now = time(NULL);
+    if (now < 1704067200 || now >= voice_visit.until || strcmp(ip, voice_visit.ip))
+        return NULL;
+    int n = snprintf(url, size, "wss://%s:%d/speaker/v1", ip, VOICE_VISIT_PORT);
+    if (n <= 0 || n >= size)
+        return NULL;
+    *until = voice_visit.until;
+    return voice_visit.cert;
+}
+
 static bool direct(void) {
     time_t now = time(NULL);
     return visit.until && now >= 1704067200 && now < visit.until;

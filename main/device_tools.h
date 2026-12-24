@@ -10,6 +10,7 @@ typedef struct {
     tool_op_t op;
 } device_call_t;
 void device_tools_init(void);
+bool device_tools_online(void);
 void device_tools_network(bool online);
 bool device_tools_next(device_call_t *request);
 void device_tools_reply(const device_call_t *request, const char *error, const session_t *s, int volume,

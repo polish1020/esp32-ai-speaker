@@ -29,7 +29,7 @@ static identity_t identity;
 static atomic_bool updating, voice_busy;
 static QueueHandle_t status_q;
 typedef struct {
-    char body[896];
+    char body[1024];
 } snapshot_t;
 static atomic_bool pending, audio_ready;
 static int64_t rollback_at;
@@ -248,7 +248,7 @@ void publish_status(const session_t *s, int vol, int light, bool sd, const char 
              "\"provider\":\"%s\",\"state\":\"%s\",\"mic_peak\":%d,\"ref_peak\":%d,"
              "\"channels\":[%d,%d,%d,%d],\"dropped\":%u,\"max_queue\":%u,\"asr_starts\":%u,"
              "\"agent_voice\":%d,\"agent_configured\":%s,\"local_configured\":%s,\"working\":%s,\"afe\":%s,\"sd\":%s,\"heap\":%"
-             "u,\"largest_internal\":%u,\"uptime\":%u}",
+             "u,\"largest_internal\":%u,\"tools_online\":%s,\"uptime\":%u}",
              esp_app_get_description()->version, esp_ota_get_running_partition()->label,
              pending ? "true" : "false", ip, vol, light,
              (unsigned)tts_preload_ms, (unsigned)dac_interval_ms, (unsigned)tts_tail_waits, (unsigned)dac_errors,
@@ -266,6 +266,7 @@ void publish_status(const session_t *s, int vol, int light, bool sd, const char 
              s->working ? "true" : "false",
              audio_ready ? "true" : "false", sd ? "true" : "false", (unsigned)esp_get_free_heap_size(),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             device_tools_online() ? "true" : "false",
              (unsigned)(now_ms() / 1000));
     xQueueOverwrite(status_q, &snap);
 }
@@ -503,6 +504,7 @@ void control_init(void) {
     esp_sntp_config_t ntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("ntp.aliyun.com");
     ntp.start = false;
     ESP_ERROR_CHECK(esp_netif_sntp_init(&ntp));
+    ops_init();
     ESP_ERROR_CHECK(esp_wifi_start());
     // This desktop speaker favors low latency over modem sleep. Keep Wi-Fi
     // working with the driver default if the mode change is unavailable.
@@ -510,7 +512,6 @@ void control_init(void) {
         ESP_LOGW("network", "Could not disable modem sleep");
     if (identity.token[0])
         serve();
-    ops_init();
 }
 
 void control_poll(void) {
