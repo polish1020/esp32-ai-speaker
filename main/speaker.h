@@ -39,6 +39,7 @@ extern QueueHandle_t events;
 extern atomic_int mic_peak, ref_peak;
 static inline int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 static inline bool post(speaker_event_t event) { return xQueueSend(events, &event, 0) == pdTRUE; }
+bool sd_mounted(void);
 void control_init(void);
 void control_poll(void);
 void publish_status(const session_t *s, int vol, int light, bool sd, const char *ip, bool ready);

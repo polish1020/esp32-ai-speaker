@@ -211,7 +211,8 @@ def record(r, *, diagnostics=None):
         trace = {"vad", "candidates", "speech", "joined_ms", "start_ms",
                  "final_ms", "text_ms", "pcm_ms", "farewell_ms", "exits"}
         performance = {"cpu0", "cpu1", "ui_ms", "flush_ms", "polls", "press", "rssi_loss", "backlog", "internal"}
-        if (type(diagnostics) is not dict or set(diagnostics) not in (base, base | trace, base | trace | performance)
+        if (type(diagnostics) is not dict or set(diagnostics) not in (base, base | trace, base | trace | performance,
+                base | trace | performance | {"sd", "cached"})
                 or any(type(v) is not int or not 0 <= v <= 0xFFFFFFFF for v in diagnostics.values())):
             raise ValueError("Invalid device counters")
         r = dict(r, diag=diagnostics)

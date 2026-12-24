@@ -21,7 +21,7 @@ def summarize(lines, now):
             last_final = None
         stats = {"utc": ts, "age_s": int((now - stamp).total_seconds()),
                  "version": row["version"], "mode": row["provider"], "state": row["state"]}
-        for k in ("cpu0", "cpu1", "ui_ms", "flush_ms", "backlog", "internal"):
+        for k in ("cpu0", "cpu1", "ui_ms", "flush_ms", "backlog", "internal", "sd", "cached"):
             if k in diag and not (k.startswith("cpu") and diag[k] == 101):
                 stats[k] = diag[k]
         if diag.get("rssi_loss"):

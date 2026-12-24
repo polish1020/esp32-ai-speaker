@@ -121,7 +121,7 @@ class PrivateOpsTest(unittest.TestCase):
         trace = dict.fromkeys("vad candidates speech joined_ms start_ms final_ms text_ms pcm_ms farewell_ms exits".split(), 20)
         extended = {**self.diag, **trace}
         perf = dict.fromkeys("cpu0 cpu1 ui_ms flush_ms polls press rssi_loss backlog internal".split(), 5)
-        for diag in (self.diag, extended, {**extended, **perf}):
+        for diag in (self.diag, extended, {**extended, **perf}, {**extended, **perf, "sd": 1, "cached": 41034}):
             self.assertEqual(self.report(dict(sample(), diag=diag)), {})
             self.assertEqual(visit.ops.latest(1)[0][2]["diag"], diag)
         for bad in (dict(self.diag, vad=2), dict(extended, text_ms="no"),

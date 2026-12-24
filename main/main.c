@@ -20,6 +20,7 @@ static bool remote_selection;
 static provider_t saved_provider;
 static nvs_handle_t prefs;
 static bool sd, ready;
+bool sd_mounted(void) { return sd; }
 static char address[24] = "Offline";
 static uint8_t volume = 32, brightness = 65;
 

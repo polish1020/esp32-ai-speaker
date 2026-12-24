@@ -1,5 +1,7 @@
 // Outbound-only management. No serial logs, transcripts, arbitrary URLs or commands.
 #include "ops.h"
+#include "ota_cache.h"
+#include <unistd.h>
 #include "local.h"
 #include "dial.h"
 #include "update_policy.h"
@@ -281,15 +283,80 @@ static bool remember(const char *hash, const char *v) {
     return ok;
 }
 
-static const char *install(const char *v, int size, const char *hash) {
+// Download the signed IP image in bounded passes while idle. A stalled
+// socket may delay management, but never holds the voice lock. Revalidate
+// the manifest at the next heartbeat before committing the completed file.
+#define CACHE_PATH "/sdcard/XDOTA.PRT"
+static unsigned cache_bytes;
+static bool cache_disabled;
+
+static bool idle_for_cache(void) {
+    state_t current;
+    return !control_updating() && xQueuePeek(states, &current, 0) &&
+           current.phase == IDLE && !current.pending && !current.settings && current.healthy;
+}
+
+// True means this pass is done. False enters normal installation with either
+// an open, complete file or the existing streaming fallback (no usable SD).
+static bool stage_sd(FILE **source, const char *hash, int size, update_budget_t *budget) {
+    if (!direct() || !sd_mounted() || cache_disabled)
+        return false;
+    int offset;
+    FILE *f = ota_cache_open(CACHE_PATH, hash, size, &offset);
+    if (!f) {
+        cache_disabled = true;
+        return false;
+    }
+    cache_bytes = offset;
+    if (offset == size) {
+        if (!ota_cache_read_from_start(f)) {
+            *source = f;
+            return false;
+        }
+        fclose(f);
+        cache_disabled = true;
+        return true;
+    }
+    static unsigned char block[4096];
+    int remaining = 0;
+    int64_t end = now_ms() + 45000;
+    esp_tls_t *link = open_direct(hash, offset, &remaining);
+    bool io_error = false;
+    if (link && remaining == size - offset) {
+        while (remaining && now_ms() < end && idle_for_cache()) {
+            int n = esp_tls_conn_read(link, block, remaining > 4096 ? 4096 : remaining);
+            if (n <= 0)
+                break;
+            if (fwrite(block, 1, n, f) != n) {
+                io_error = true;
+                break;
+            }
+            remaining -= n;
+            cache_bytes += n;
+        }
+    }
+    if (link)
+        esp_tls_conn_destroy(link);
+    if (fclose(f) || io_error) {
+        cache_disabled = true;
+        cache_bytes = 0;
+        ops_log("download_failed");
+    } else if (cache_bytes == (unsigned)offset && idle_for_cache()) {
+        update_failed(budget, hash, now_ms());
+        ops_log("download_failed");
+    }
+    return true;
+}
+
+static const char *install(const char *v, int size, const char *hash, FILE *source) {
     const esp_partition_t *p = esp_ota_get_next_update_partition(NULL);
     if (!p || p->size < size)
         return "rejected";
-    int len = 0;
-    bool use_direct = direct();
+    int len = source ? size : 0;
+    bool use_direct = !source && direct();
     esp_tls_t *tls = use_direct ? open_direct(hash, 0, &len) : NULL;
-    esp_http_client_handle_t c = use_direct ? NULL : request(hash, &len);
-    if (!c && !tls)
+    esp_http_client_handle_t c = (source || use_direct) ? NULL : request(hash, &len);
+    if (!source && !c && !tls)
         return "download_failed";
     esp_ota_handle_t handle;
     const char *err = "download_failed";
@@ -308,7 +375,8 @@ static const char *install(const char *v, int size, const char *hash) {
     unsigned reconnects = 0;
     while (ok && len > 0 && now_ms() < end) {
         int want = len > sizeof buf ? sizeof buf : len;
-        int n = tls ? esp_tls_conn_read(tls, buf, want) : esp_http_client_read(c, (char *)buf, want);
+        int n = source ? (int)fread(buf, 1, want, source) :
+                tls ? esp_tls_conn_read(tls, buf, want) : esp_http_client_read(c, (char *)buf, want);
         if (n <= 0) {
             // Keep both the OTA handle and hash state. Lose neither on a short
             // disconnect. Only resume this exact signed image, in this boot.
@@ -424,12 +492,30 @@ static void process(cJSON *obj, state_t s) {
     static update_budget_t budget;
     if (!update_allowed(&budget, hash, now_ms()) || s.settings)
         return;
-    if (s.phase != IDLE || !s.healthy || !ops_healthy() || !control_lock_update()) {
+    if (s.phase != IDLE || !s.healthy || !ops_healthy() || !idle_for_cache()) {
+        ops_log("busy");
+        return;
+    }
+    FILE *source = NULL;
+    if (stage_sd(&source, hash, size->valueint, &budget))
+        return;
+    if (!idle_for_cache() || !control_lock_update()) {
+        if (source)
+            fclose(source);
         ops_log("busy");
         return;
     }
     ops_log("download");
-    const char *error = install(v, size->valueint, hash);
+    const char *error = install(v, size->valueint, hash, source);
+    if (source) {
+        fclose(source);
+        if (!error || !strcmp(error, "verify_failed") || !strcmp(error, "download_failed")) {
+            unlink(CACHE_PATH);
+            cache_bytes = 0;
+            if (error)
+                cache_disabled = true;
+        }
+    }
     if (error) {
         update_failed(&budget, hash, now_ms());
         ops_log(error);
@@ -474,7 +560,7 @@ static bool heartbeat(state_t s) {
             "\"vad\":%u,\"candidates\":%u,\"speech\":%u,\"joined_ms\":%u,\"start_ms\":%u,"
             "\"final_ms\":%u,\"text_ms\":%u,\"pcm_ms\":%u,\"farewell_ms\":%u,\"exits\":%u,"
             "\"cpu0\":%u,\"cpu1\":%u,\"ui_ms\":%u,\"flush_ms\":%u,\"polls\":%u,"
-            "\"press\":%u,\"rssi_loss\":%u,\"backlog\":%u,\"internal\":%u}}",
+            "\"press\":%u,\"rssi_loss\":%u,\"backlog\":%u,\"internal\":%u,\"sd\":%u,\"cached\":%u}}",
             (unsigned)s.epoch, (unsigned)wake_hits, (unsigned)echo_skipped, (unsigned)tts_sessions,
             (unsigned)tts_gaps, (unsigned)dac_interval_ms, (unsigned)dac_errors, (unsigned)touch_errors,
             (unsigned)local_asr, (unsigned)local_models, (unsigned)local_tools, (unsigned)local_spoken,
@@ -484,7 +570,8 @@ static bool heartbeat(state_t s) {
             (unsigned)voice_trace.exits, cpu[0], cpu[1], (unsigned)atomic_exchange(&ui_max_ms, 0),
             (unsigned)full_flush_ms, (unsigned)touch_polls, (unsigned)touch_reports,
             (unsigned)-rssi, (unsigned)backlog_max,
-            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+            (unsigned)sd_mounted(), cache_bytes);
         if (extra < 0 || extra >= sizeof report - pos)
             return false;
         esp_tls_t *tls = open_direct(NULL, 0, &n);
