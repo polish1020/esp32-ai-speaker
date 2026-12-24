@@ -487,6 +487,33 @@ test('BOX does not treat a changed negation as a playback typo, including at the
   }
 })
 
+test('BOX follows delayed physical playback, then accepts a new turn', () => {
+  const accepted = []
+  const echo = boxEcho((...a) => accepted.push(a))
+  const frame = (sample, reference) => {
+    const pcm = Buffer.alloc(640)
+    pcm.writeInt16LE(sample)
+    echo.input(pcm, reference)
+    return pcm.readInt16LE()
+  }
+  assert.equal(frame(512, undefined), 512)
+  assert.equal(frame(512, false), 8192)
+  assert.equal(frame(-32768, false), -32768)
+  assert.equal(frame(12288, false), 32767)
+  echo.sent('response.output_text.delta', {response_id:'a', delta:'我在呢～'})
+  echo.sent('response.output_audio.delta', {response_id:'a', delta:Buffer.alloc(48000).toString('base64')})
+  for (let i=0; i<150; i++) frame(0, false)
+  assert.equal(frame(24000, true), 1024)
+  assert.equal(frame(-4800, false), -1024)
+  for (let i=0; i<12; i++) assert.equal(frame(512, false), 512)
+  assert.equal(frame(512, false), 8192)
+  echo.heard('我在呢。', true, true, 3300, 3010)
+  assert.equal(echo.filtered, 1)
+  echo.heard('七加八等于几', true, true, 4600, 3410)
+  assert.deepEqual(accepted, [['七加八等于几', true, true]])
+  assert.throws(() => frame(500, 'false'), /REFERENCE/)
+})
+
 test('offline BOX greeting, five questions and goodbye produce seven replies despite delayed echoes', async () => {
   const calls = [], endings = []
   const chat = conversation({

@@ -230,10 +230,30 @@ function playbackMatch(spoken, words) {
 
 export function boxEcho(accept) {
   let incoming = 0, start = Infinity, end = 0, filtered = 0
+  let referenceUntil = 0
   let spoken = '', pending = '', response, forwarding = false, held = ''
   return {
     get filtered() { return filtered },
-    input() { incoming += 20 },
+    input(pcm, reference) {
+      incoming += 20
+      if (reference === undefined) return // older BOX firmware
+      if (typeof reference !== 'boolean') throw new Error('REFERENCE')
+      // The BOX tags capture frames before queueing. A cold connection can
+      // separate actual speaker output from our send clock by seconds.
+      if (reference) {
+        referenceUntil = incoming + 260
+        if (spoken) end = Math.max(end, incoming)
+      }
+      // The AFE trails the raw reference. Limit loud playback without muting
+      // quiet speech in the mix. Raise far-field speech outside the tail.
+      let peak = 1
+      for (let i = 0; i < pcm.length; i += 2)
+        peak = Math.max(peak, Math.abs(pcm.readInt16LE(i)))
+      const gain = incoming <= referenceUntil ? Math.min(1, 1024 / peak) : Math.min(16, 32768 / peak)
+      if (gain === 1) return
+      for (let i = 0; i < pcm.length; i += 2)
+        pcm.writeInt16LE(Math.min(32767, Math.round(pcm.readInt16LE(i) * gain)), i)
+    },
     sent(type, data) {
       if (type === 'response.output_text.delta') pending = data.delta
       if (type !== 'response.output_audio.delta') return
@@ -413,7 +433,7 @@ export function gateway({ token, key, path = '/run/box-voice.sock', asr = recogn
         credits = Math.min(100, credits + (now - last) / 18) - 1
         last = now
         if (pcm.length !== 640 || credits < 0) throw new Error('RATE')
-        echo?.input()
+        echo?.input(pcm, m.reference)
         source.feed(pcm)
       } catch (e) { fail(e) }
     })

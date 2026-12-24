@@ -112,10 +112,11 @@ esp_err_t bsp_codec_adc_init(int sample_rate)
         .bits_per_sample = 32,
     };
     if (!record_dev || esp_codec_dev_open(record_dev, &fs) != ESP_CODEC_DEV_OK) return ESP_FAIL;
-    // BOX V2 RMNM. Leave 6 dB more headroom on both microphones before
-    // conversion. Clipping in the ADC cannot be removed by digital AEC.
+    // Codec masks are not RMNM sample offsets. On BOX V2, reducing ADC 0
+    // by 6 dB halved the first mic peak (slot 1). Leave the other gains
+    // unchanged. Digital AEC cannot undo clipping in the ADC.
     for (int channel = 0; channel < 4; ++channel) {
-        float gain = (channel == 1 || channel == 3) ? RECORD_VOLUME - 6.0f : RECORD_VOLUME;
+        float gain = channel == 2 ? RECORD_VOLUME : RECORD_VOLUME - 6.0f;
         if (esp_codec_dev_set_in_channel_gain(record_dev, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(channel),
                                               gain) != ESP_CODEC_DEV_OK)
             return ESP_FAIL;
