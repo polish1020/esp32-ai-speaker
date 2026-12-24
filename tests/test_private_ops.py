@@ -215,6 +215,28 @@ class PrivateOpsTest(unittest.TestCase):
         path.write_bytes(b"modified")
         self.assertIsNone(fetch(digest))
 
+    def test_first_record_contains_resumable_bytes(self):
+        image = bytes(range(256)) * 8
+        digest = sha256(image).hexdigest()
+        entry = dict(sha=digest, expires=int(time.time()) + 60)
+        (self.root / "release.json").write_text(json.dumps(entry))
+        (self.root / "app.bin").write_bytes(image)
+
+        class FirstOnly(Peer):
+            def sendall(self, data):
+                if self.output is not None:
+                    raise BrokenPipeError()
+                super().sendall(data)
+
+        peer = FirstOnly(self.key, b"I", digest.encode() + struct.pack("!I", 13))
+        with self.assertRaises(BrokenPipeError):
+            visit.transfer(peer, self.key)
+        self.assertEqual(peer.size, len(image)-13)
+        self.assertEqual(peer.output, image[13:13+384])
+        follow = Peer(self.key, b"I", digest.encode() + struct.pack("!I", 13+384))
+        visit.transfer(follow, self.key)
+        self.assertEqual(peer.output + follow.output, image[13:])
+
     def test_resume_image_after_partial_record(self):
         image = bytes(range(256)) * 200
         digest = sha256(image).hexdigest()
@@ -302,6 +324,55 @@ class PrivateOpsTest(unittest.TestCase):
 
 
 class SegmentTests(unittest.TestCase):
+    def test_manifest_wait_yields_on_ack_new_client_or_deadline(self):
+        from unittest.mock import Mock
+        peer, listener = Mock(), Mock()
+        pending = bytearray(148)
+        pending[0] = pending[24] = 1
+        done = bytearray(148)
+        done[0] = 1
+        with patch.object(visit.sys, "platform", "linux"), \
+                patch.object(socket, "TCP_INFO", 11, create=True), \
+                patch.object(visit.select, "select", return_value=([], [], [])) as wait, \
+                patch("time.monotonic", return_value=10) as clock:
+            peer.getsockopt.side_effect = [pending, done]
+            visit.await_manifest_ack(peer, listener)
+            wait.assert_called_once_with([listener, peer], [], [], 0.05)
+            peer.getsockopt.side_effect = None
+            peer.getsockopt.return_value = pending
+            wait.return_value = ([listener], [], [])
+            visit.await_manifest_ack(peer, listener)
+            self.assertEqual(wait.call_count, 2)
+            clock.side_effect = [10, 15.1]
+            visit.await_manifest_ack(peer, listener)
+            self.assertEqual(wait.call_count, 2)
+            peer.recv.assert_not_called()
+
+    def test_only_pace_slow_unacknowledged_non_sack_backlogs(self):
+        from unittest.mock import Mock
+        def snapshot(rtt=8102940, unacked=9, notsent=0, sack=False):
+            info = bytearray(148)
+            info[0], info[5] = 1, 2 if sack else 0
+            for offset, value in ((68, rtt), (24, unacked), (144, notsent)):
+                struct.pack_into("=I", info, offset, value)
+            return info
+        with patch.object(visit.sys, "platform", "linux"), \
+                patch.object(socket, "TCP_INFO", 11, create=True), \
+                patch("time.sleep") as sleep, patch("time.monotonic", return_value=10):
+            sock = Mock()
+            for info in (snapshot(19000), snapshot(sack=True), snapshot(unacked=2), b""):
+                sock.getsockopt.return_value = info
+                self.assertEqual(visit.drain_backlog(sock, 30), 0)
+            sleep.assert_not_called()
+            sock.getsockopt.return_value = snapshot()
+            self.assertEqual(visit.drain_backlog(sock, 30), 50)
+            self.assertEqual(visit.drain_backlog(sock, 10), 0)
+            sock.getsockopt.side_effect = [snapshot(), snapshot(unacked=1, notsent=50), snapshot(unacked=1)]
+            self.assertEqual(visit.drain_backlog(sock, 30), 2)
+            sock.getsockopt.side_effect = OSError()
+            self.assertEqual(visit.drain_backlog(sock, 30), 0)
+
+
     def test_link_tuning_and_counters_are_optional(self):
         from unittest.mock import Mock
         sock = Mock()

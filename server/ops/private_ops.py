@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import secrets
+import select
 import socket
 import ssl
 import struct
@@ -143,7 +144,7 @@ def rescue_action(m, row, answer):
                       and time.time() < m["window"]) else {}
 
 
-def transfer(conn, token, accepted=None):
+def transfer(conn, token, accepted=None, listener=None):
     # Authenticate this TLS session without transmitting the provisioning token.
     nonce = secrets.token_bytes(32)
     conn.sendall(nonce)
@@ -208,12 +209,20 @@ def transfer(conn, token, accepted=None):
     if kind in (b"R", b"B"):
         # One small TLS record so a lost second packet cannot strand the length.
         conn.sendall(header + data)
+        if kind == b"R" and listener is not None and answer.get("sha"):
+            await_manifest_ack(conn, listener)
         return
-    conn.sendall(header)
-    print(f"OTA requested start={start} remaining={len(data)}", flush=True)
+    # Older BOX receivers exhaust their retry budget on a zero-byte pass.
+    # Their TLS reader consumes exactly four bytes, then drains this record.
+    # Give them a small checkpoint even if the next segment is lost.
+    first = min(len(data), 384)
+    conn.sendall(header + bytes(data[:first]))
+    print(f"OTA requested start={start} remaining={len(data)} first={first}", flush=True)
     deadline = time.monotonic() + 180
     chunk = 1376
-    for offset in range(0, len(data), chunk):
+    pauses = 0
+    for offset in range(first, len(data), chunk):
+        pauses += drain_backlog(conn, deadline)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError()
@@ -222,8 +231,59 @@ def transfer(conn, token, accepted=None):
             conn.sendall(data[offset:offset + chunk])
         except OSError:
             # Queued bytes are an upper bound, not proof of flash writes.
-            print(f"OTA interrupted start={start} queued={offset}", flush=True)
+            print(f"OTA interrupted start={start} queued={offset} polls={pauses}", flush=True)
             raise
+
+
+def await_manifest_ack(conn, listener):
+    """Give a lost offer a chance to retry before FIN, yielding to new clients."""
+    if not (sys.platform.startswith("linux") and hasattr(socket, "TCP_INFO")):
+        return
+    # Linux thin-stream retries apply in ESTABLISHED. Closing immediately
+    # can leave an unacknowledged manifest in FIN_WAIT1 on exponential RTO.
+    # The BOX waits up to 7 s for a reply and never owes an application ACK.
+    deadline = time.monotonic() + 5
+    try:
+        while True:
+            info = conn.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 148)
+            if len(info) < 148 or info[0] != 1:
+                return
+            if not (struct.unpack_from("=I", info, 24)[0] or struct.unpack_from("=I", info, 144)[0]):
+                return
+            left = deadline - time.monotonic()
+            if left <= 0 or select.select([listener, conn], [], [], min(0.05, left))[0]:
+                return
+    except (OSError, ValueError):
+        return
+
+
+def drain_backlog(conn, deadline):
+    """Keep slow non-SACK links from accumulating a whole window behind a gap."""
+    if not (sys.platform.startswith("linux") and hasattr(socket, "TCP_INFO")
+            and hasattr(conn, "getsockopt")):
+        return 0
+    # Linux struct tcp_info. Only slow, established image streams participate.
+    # Resume immediately on ACKs. Fall back to TCP itself after one second
+    # without relief, or whenever counters are unavailable.
+    polls = 0
+    while polls < 50:
+        try:
+            info = conn.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 148)
+        except OSError:
+            break
+        if len(info) < 148 or info[0] != 1 or info[5] & 2:
+            break
+        rtt_us, = struct.unpack_from("=I", info, 68)
+        unacked, = struct.unpack_from("=I", info, 24)
+        notsent, = struct.unpack_from("=I", info, 144)
+        if rtt_us < 300000 or (unacked < 3 and notsent == 0):
+            break
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        time.sleep(min(0.02, left))
+        polls += 1
+    return polls
 
 
 def limit_segment(server, setting):
@@ -300,7 +360,7 @@ def serve():
                     with tls.wrap_socket(sock, server_side=True) as conn:
                         phase = "transfer"
                         try:
-                            transfer(conn, token, accepted)
+                            transfer(conn, token, accepted, server)
                         finally:
                             log_link(conn)
             except (EOFError, OSError, ValueError, TypeError, RecursionError) as exc:
