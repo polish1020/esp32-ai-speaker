@@ -278,6 +278,9 @@ def main():
         subpar.add_argument("ip")
         if cmd == "control":
             subpar.add_argument("command")
+        if cmd == "ota":
+            subpar.add_argument("--image", type=Path, help="Prebuilt BOX application file")
+            subpar.add_argument("--sha256", help="Expected digest of the prebuilt file")
         if cmd == "panel":
             subpar.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
@@ -302,7 +305,24 @@ def main():
     elif args.action == "ota":
         if status["state"] != "Idle" or status["pending"]:
             parser.error("Stop voice and confirm the previous firmware first.")
-        data = (ROOT / "build" / "ai_speaker.bin").read_bytes()
+        if args.image is not None:
+            if status.get("board") != "1.85C-BOX-V2":
+                parser.error("Unexpected target board")
+            if not re.fullmatch(r"[0-9a-f]{64}", args.sha256 or ""):
+                parser.error("Provide the SHA-256 from the trusted build record")
+            data = args.image.read_bytes()
+            if hashlib.sha256(data).hexdigest() != args.sha256:
+                parser.error("Wrong prebuilt image digest")
+            new = data[48:80].split(b"\0")[0].decode("ascii")
+            old = status.get("version", "")
+            if not all(re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,4}){2}", v) for v in (old, new)):
+                parser.error("Invalid firmware version")
+            if tuple(map(int, new.split("."))) <= tuple(map(int, old.split("."))):
+                parser.error("The prebuilt version must be newer than the running firmware")
+        else:
+            if args.sha256 is not None:
+                parser.error("Use --sha256 together with --image")
+            data = (ROOT / "build" / "ai_speaker.bin").read_bytes()
         check_image(data)
         if b"BOX-V2-OPS-1" not in data or re.search(
             rb"-----BEGIN [ A-Z]*PRIVATE KEY-----\s+[A-Za-z0-9+/]{16}", data

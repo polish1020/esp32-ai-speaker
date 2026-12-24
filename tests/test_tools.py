@@ -32,6 +32,39 @@ class ClientTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             speaker.check_image(image[:128])
 
+    def test_prebuilt_ota(self):
+        import contextlib
+        import io
+        image = bytearray(4096)
+        image[0] = 0xe9
+        image[12] = 9
+        image[32:36] = bytes.fromhex("3254cdab")
+        image[48:54] = b"0.4.24"
+        image[80:90] = b"ai_speaker"
+        image[128:140] = b"BOX-V2-OPS-1"
+        digest = hashlib.sha256(image).hexdigest()
+        state = dict(board="1.85C-BOX-V2", state="Idle", pending=False, version="0.4.22")
+        def invoke(mod, sha, ok=False):
+            argv = ["speaker", "ota", "127.0.0.1", "--image", "ota.bin", "--sha256", sha]
+            with patch("sys.argv", argv), patch.object(speaker.Path, "read_bytes", return_value=bytes(image)), \
+                    patch.object(speaker, "Speaker") as dev, contextlib.redirect_stderr(io.StringIO()), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                request = dev.return_value.request
+                request.side_effect = [json.dumps({**state, **mod}), "ok"]
+                if ok:
+                    speaker.main()
+                    request.assert_called_with("ota", bytes(image))
+                else:
+                    with self.assertRaises(SystemExit):
+                        speaker.main()
+                    request.assert_called_once_with("status")
+        invoke({}, digest, True)
+        for mod in (dict(board="other"), dict(version="0.4.24"), dict(version="0.5.0"),
+                    dict(state="Listening"), dict(pending=True)):
+            invoke(mod, digest)
+        invoke({}, "0"*64)
+        invoke({}, "")
+
     def test_tls_and_upload(self):
         received = []
 
