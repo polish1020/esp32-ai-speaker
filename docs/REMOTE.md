@@ -21,6 +21,12 @@ python3 -m tools.cloud_ops --private-ip logs -n 8
 - 核对新版本、槽位、attempt、pending、afe 和实际功能，试运行健康满 20 秒后在 180 秒内执行 `python3 -m tools.cloud_ops --private-ip confirm BOOT_ID`。只在私人终端使用当次标识。再次读取状态确认 pending=false。超时会回滚，已尝试摘要不重复安装。用 `python3 -m tools.cloud_ops --private-ip withdraw` 撤销发布，无法取消已开始写入的升级。
 - 服务端仅检查独立的 `box-visit-ip.service` 和 `box-visit-deadline.timer`，管理程序为 `/opt/box-visit/private_ops.py`。截止时由 ECS 独立停服。安全组精确撤销任务在 Mac 上执行，需要登录会话、网络和有效 OAuth。到期后另行核实规则已删除。不要开放全网来源或改动现有站点。
 
+### 云端模式切换没有生效时
+
+先检查授权窗口、心跳和对话状态。命令排队后，至少等到下一次待机心跳取走指令，再看后续心跳的 provider 和 epoch。若停留在 local，检查 WSS 握手和设备资源。0.4.25 的云端探测、实时语音和本地 ASR 都申请 10240 字节的 WebSocket 任务栈。即使 heap 还有数 MB，internal 也可能只有 8192 字节。该值是心跳采样时内部 RAM 可分配的最大连续块，不能替代出错瞬间的串口日志。
+
+0.4.26 使用锁定的 esp_websocket_client 1.9.0，把 WebSocket 栈和收发缓冲区分配到 PSRAM。检查生成配置中 ESP_WS_CLIENT_TASK_STACK_IN_EXT_RAM 和 ESP_WS_CLIENT_BUFFERS_IN_EXT_RAM 均为 y。TCB 仍在内部 RAM。客户端事件回调不得执行会关闭缓存的操作，如写 Flash、操作 NVS 或进入睡眠，需转发给内部栈任务执行。若上报已变为 agent，说明设备的 WSS 认证探测通过，语音收发仍需另行验证。
+
 ### 临时 IP 链路的升级与重试
 
 - 下载能力由**当前运行的固件**决定。0.4.22 和 0.4.23 的设备下载失败后从头开始，单次读写超时 7 秒。不要把待安装版本的新能力用于判断本次传输。
