@@ -127,10 +127,12 @@ class PrivateOpsTest(unittest.TestCase):
         perf = dict.fromkeys("cpu0 cpu1 ui_ms flush_ms polls press rssi_loss backlog internal".split(), 5)
         storage = {**extended, **perf, "sd": 1, "cached": 41034}
         mesh = dict(storage, node=4294967295, channel=11, scans=4, moves=1)
-        for diag in (self.diag, extended, {**extended, **perf}, storage, mesh):
+        ota = dict(mesh, ota_bytes=8192, ota_connect_ms=100, ota_read_ms=500, ota_write_ms=10)
+        for diag in (self.diag, extended, {**extended, **perf}, storage, mesh, ota):
             self.assertEqual(self.report(dict(sample(), diag=diag)), {})
             self.assertEqual(visit.ops.latest(1)[0][2]["diag"], diag)
-        for bad in (dict(mesh, channel=15), dict(mesh, node="MAC"), dict(mesh, ssid="hidden"),
+        for bad in (dict(ota, channel=15), dict(ota, ota_bytes=-1), dict(mesh, ota_bytes=1),
+                    dict(mesh, channel=15), dict(mesh, node="MAC"), dict(mesh, ssid="hidden"),
                     dict(storage, scans=2), dict(self.diag, vad=2), dict(extended, text_ms="no"),
                     dict(extended, transcript=1), dict(extended, speech=-1)):
             with self.assertRaises(ValueError):
@@ -300,6 +302,32 @@ class PrivateOpsTest(unittest.TestCase):
 
 
 class SegmentTests(unittest.TestCase):
+    def test_link_tuning_and_counters_are_optional(self):
+        from unittest.mock import Mock
+        sock = Mock()
+        with patch.object(visit.sys, "platform", "linux"), \
+                patch.object(socket, "TCP_THIN_LINEAR_TIMEOUTS", 16, create=True), \
+                patch.object(socket, "TCP_INFO", 11, create=True), patch("builtins.print") as out:
+            self.assertTrue(visit.tune_link(sock))
+            sock.setsockopt.assert_called_once_with(socket.IPPROTO_TCP, 16, 1)
+            sock.setsockopt.side_effect = OSError()
+            self.assertFalse(visit.tune_link(sock))
+            sock.getsockopt.return_value = bytes(104)
+            visit.log_link(sock)
+            out.assert_not_called()
+            buf = bytearray(216)
+            buf[5] = 2
+            struct.pack_into("=Q", buf, 120, 9000)
+            struct.pack_into("=QQQ", buf, 168, 700000, 10000, 30000)
+            struct.pack_into("=QQ", buf, 200, 12000, 2000)
+            sock.getsockopt.return_value = buf
+            visit.log_link(sock)
+            out.assert_called_once_with("OTA tcp sent=12000 retrans_bytes=2000 acked=9000 "
+                                        "busy_ms=700 rwnd_ms=10 sndbuf_ms=30 sack=1", flush=True)
+            sock.getsockopt.side_effect = OSError()
+            visit.log_link(sock)
+
+
     def test_only_limit_box_listener_when_configured(self):
         with tempfile.TemporaryDirectory() as tmp, socket.create_server(("127.0.0.1", 0)) as server:
             config = Path(tmp) / "visit-mss"

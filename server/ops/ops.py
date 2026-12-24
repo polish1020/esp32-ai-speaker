@@ -214,8 +214,9 @@ def record(r, *, diagnostics=None):
         counters = base | trace | performance
         storage = counters | {"sd", "cached"}
         mesh = storage | {"node", "channel", "scans", "moves"}
-        if (type(diagnostics) is not dict or set(diagnostics) not in (base, base | trace, counters, storage, mesh)
-                or (set(diagnostics) == mesh and diagnostics["channel"] not in range(15))
+        ota = mesh | {"ota_bytes", "ota_connect_ms", "ota_read_ms", "ota_write_ms"}
+        if (type(diagnostics) is not dict or set(diagnostics) not in (base, base | trace, counters, storage, mesh, ota)
+                or ("channel" in diagnostics and diagnostics["channel"] not in range(15))
                 or any(type(v) is not int or not 0 <= v <= 0xFFFFFFFF for v in diagnostics.values())):
             raise ValueError("Invalid device counters")
         r = dict(r, diag=diagnostics)

@@ -6,6 +6,16 @@ from tools.box_metrics import idle_samples, summarize
 
 
 class Timeline(unittest.TestCase):
+    def test_show_ota_times_without_link_identifiers(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        timing = dict(ota_bytes=25600, ota_connect_ms=800, ota_read_ms=7400, ota_write_ms=10)
+        raw = now.isoformat() + " " + json.dumps(dict(
+            version="0.4.33", provider="agent", state="Idle", boot="x", uptime=18,
+            diag=dict(timing, node=314159)))
+        report, = summarize([raw], now)
+        self.assertEqual({k: report[k] for k in timing}, timing)
+        self.assertNotIn("node", report)
+
     def test_node_changes_without_exporting_identifiers(self):
         now = datetime.datetime.now(datetime.timezone.utc)
 

@@ -289,6 +289,10 @@ static bool remember(const char *hash, const char *v) {
 #define CACHE_PATH "/sdcard/XDOTA.PRT"
 static unsigned cache_bytes;
 static bool cache_disabled;
+// Last SD pass, owned by the ops worker. Cleared after a successful report.
+static struct {
+    unsigned bytes, connect_ms, read_ms, write_ms;
+} sd_pass;
 
 bool ops_idle(void) {
     state_t current;
@@ -319,15 +323,26 @@ static bool stage_sd(FILE **source, const char *hash, int size) {
     }
     static unsigned char block[4096];
     int remaining = 0;
-    int64_t end = now_ms() + 45000;
+    int64_t start = now_ms();
     esp_tls_t *link = open_direct(hash, offset, &remaining);
+    int64_t connected = now_ms();
+    sd_pass.connect_ms = (unsigned)(connected - start);
+    // Reuse the connection longer, but still yield between reads for voice
+    // and periodically close the file to checkpoint it and renew the offer.
+    int64_t end = connected + 90000;
+    unsigned read_ms = 0, write_ms = 0;
     bool io_error = false;
     if (link && remaining == size - offset) {
         while (remaining && now_ms() < end && ops_idle()) {
+            int64_t before = now_ms();
             int n = esp_tls_conn_read(link, block, remaining > 4096 ? 4096 : remaining);
+            int64_t after = now_ms();
+            read_ms += (unsigned)(after - before);
             if (n <= 0)
                 break;
-            if (fwrite(block, 1, n, f) != n) {
+            size_t written = fwrite(block, 1, n, f);
+            write_ms += (unsigned)(now_ms() - after);
+            if (written != (size_t)n) {
                 io_error = true;
                 break;
             }
@@ -337,11 +352,17 @@ static bool stage_sd(FILE **source, const char *hash, int size) {
     }
     if (link)
         esp_tls_conn_destroy(link);
-    if (fclose(f) || io_error) {
+    int64_t closing = now_ms();
+    int result = fclose(f);
+    sd_pass.write_ms = write_ms + (unsigned)(now_ms() - closing);
+    sd_pass.read_ms = read_ms;
+    if (result || io_error) {
         cache_disabled = true;
         cache_bytes = 0;
         ops_log("download_failed");
-    } else if (cache_bytes == (unsigned)offset && ops_idle()) {
+    } else if (cache_bytes > (unsigned)offset) {
+        sd_pass.bytes = cache_bytes - (unsigned)offset;
+    } else if (ops_idle()) {
         // The SD staging pass has not erased or programmed any OTA sector.
         // Keep the partial file and try again on the next signed idle offer.
         // Only an actual install failure consumes the flash retry budget.
@@ -581,7 +602,8 @@ static bool heartbeat(state_t s) {
             "\"final_ms\":%u,\"text_ms\":%u,\"pcm_ms\":%u,\"farewell_ms\":%u,\"exits\":%u,"
             "\"cpu0\":%u,\"cpu1\":%u,\"ui_ms\":%u,\"flush_ms\":%u,\"polls\":%u,"
             "\"press\":%u,\"rssi_loss\":%u,\"backlog\":%u,\"internal\":%u,\"sd\":%u,\"cached\":%u,"
-            "\"node\":%u,\"channel\":%u,\"scans\":%u,\"moves\":%u}}",
+            "\"node\":%u,\"channel\":%u,\"scans\":%u,\"moves\":%u,"
+            "\"ota_bytes\":%u,\"ota_connect_ms\":%u,\"ota_read_ms\":%u,\"ota_write_ms\":%u}}",
             (unsigned)s.epoch, (unsigned)wake_hits, (unsigned)echo_skipped, (unsigned)tts_sessions,
             (unsigned)tts_gaps, (unsigned)dac_interval_ms, (unsigned)dac_errors, (unsigned)touch_errors,
             (unsigned)local_asr, (unsigned)local_models, (unsigned)local_tools, (unsigned)local_spoken,
@@ -592,7 +614,8 @@ static bool heartbeat(state_t s) {
             (unsigned)full_flush_ms, (unsigned)touch_polls, (unsigned)touch_reports,
             (unsigned)-rssi, (unsigned)backlog_max,
             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
-            (unsigned)sd_mounted(), cache_bytes, node, channel, mesh_scans(), mesh_moves());
+            (unsigned)sd_mounted(), cache_bytes, node, channel, mesh_scans(), mesh_moves(),
+            sd_pass.bytes, sd_pass.connect_ms, sd_pass.read_ms, sd_pass.write_ms);
         if (extra < 0 || extra >= sizeof report - pos)
             return false;
         esp_tls_t *tls = open_direct(NULL, 0, &n);
@@ -615,6 +638,7 @@ static bool heartbeat(state_t s) {
     if (!obj)
         return false;
     count = 0;
+    memset(&sd_pass, 0, sizeof sd_pass);
     process(obj, s);
     cJSON_Delete(obj);
     return true;
@@ -631,8 +655,12 @@ static void task(void *arg) {
             !xQueuePeek(states, &s, 0) || (s.provider == LOCAL && s.phase != IDLE && !direct()))
             continue;
         bool ok = heartbeat(s);
-        earliest = now_ms() + (s.pending ? 5000 : ok ? 8000 : 15000);
-        next = (s.pending || !ok || (direct() && s.phase != IDLE)) ? earliest : now_ms() + 30000;
+        // Only a successfully closed, advancing SD pass skips the ordinary
+        // idle delay. A failed heartbeat must not spin on previous progress.
+        bool resume = ok && sd_pass.bytes && ops_idle();
+        earliest = now_ms() + (resume ? 1000 : s.pending ? 5000 : ok ? 8000 : 15000);
+        next = (resume || s.pending || !ok || (direct() && s.phase != IDLE))
+                   ? earliest : now_ms() + 30000;
     }
 }
 

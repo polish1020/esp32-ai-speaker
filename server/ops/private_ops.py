@@ -237,6 +237,40 @@ def limit_segment(server, setting):
     server.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, int(value))
 
 
+def tune_link(sock):
+    # Only this management connection, never system-wide. When fewer than
+    # four segments are in flight, Linux can retry early losses without
+    # exponentially backing off past the BOX's short read timeout.
+    option = getattr(socket, "TCP_THIN_LINEAR_TIMEOUTS", None)
+    if sys.platform.startswith("linux") and option is not None:
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, option, 1)
+            return True
+        except OSError:
+            pass
+    return False
+
+
+def log_link(conn):
+    # Read-only Linux TCP_INFO counters for this connection, including TLS.
+    # Do not log addresses, identifiers or content. Support older kernels.
+    if not sys.platform.startswith("linux") or not hasattr(socket, "TCP_INFO"):
+        return
+    try:
+        info = conn.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 216)
+    except OSError:
+        return
+    if len(info) < 216:
+        return
+    acked, = struct.unpack_from("=Q", info, 120)
+    busy, rwnd, sndbuf = struct.unpack_from("=QQQ", info, 168)
+    sent, resent = struct.unpack_from("=QQ", info, 200)
+    if sent > 4096:
+        print(f"OTA tcp sent={sent} retrans_bytes={resent} acked={acked} "
+              f"busy_ms={busy//1000} rwnd_ms={rwnd//1000} sndbuf_ms={sndbuf//1000} "
+              f"sack={int(bool(info[5] & 2))}", flush=True)
+
+
 def serve():
     if os.geteuid() == 0:
         raise RuntimeError("Use the restricted service account")
@@ -261,10 +295,14 @@ def serve():
                 with sock:
                     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                     sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 32768)
+                    tune_link(sock)
                     sock.settimeout(7)
                     with tls.wrap_socket(sock, server_side=True) as conn:
                         phase = "transfer"
-                        transfer(conn, token, accepted)
+                        try:
+                            transfer(conn, token, accepted)
+                        finally:
+                            log_link(conn)
             except (EOFError, OSError, ValueError, TypeError, RecursionError) as exc:
                 print(type(exc).__name__, phase, flush=True)
 
