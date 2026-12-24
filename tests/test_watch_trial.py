@@ -62,11 +62,21 @@ class BoxTrial(unittest.TestCase):
         v = self.run_trial([self.row, idle, dict(idle, diag=dict(epoch=2))])
         v.queue_selection.assert_not_called()
 
-    def test_failures(self):
+    def test_download_failures_never_gate_or_withdraw_a_valid_release(self):
         old = dict(self.row, slot="ota_1", pending=False, attempt="old")
-        v = self.run_trial([dict(old, events=[[ms,"download_failed"]]) for ms in (1,1,2,3)])
-        v.ops.admin.assert_called_once_with("withdraw")
-        v.queue_selection.assert_not_called()
+        failures = [dict(old, events=[[ms, "download_failed"]]) for ms in (1, 1, 2, 3, 4, 5)]
+        installed = dict(self.row, pending=False, provider="agent")
+        v = self.run_trial(failures + [self.row, installed, installed])
+        v.ops.atomic.assert_not_called()
+        self.assertEqual(v.ops.admin.call_args_list[0].args, ("confirm", "test"))
+        self.assertEqual(v.ops.admin.call_args_list[1].args, ("withdraw",))
+
+    def test_integrity_and_rollback_errors_still_stop_rollout(self):
+        for error in ("rollback", "verify_failed", "flash_failed", "rejected"):
+            old = dict(self.row, slot="ota_1", pending=False, attempt="old", events=[[1, error]])
+            v = self.run_trial([old])
+            v.ops.admin.assert_called_once_with("withdraw")
+            v.queue_selection.assert_not_called()
 
     def test_real_database_and_confirmation_command(self):
         from server.ops import private_ops as visit

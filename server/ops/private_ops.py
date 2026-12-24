@@ -55,48 +55,6 @@ def queue_selection(target):
     ops.atomic(ops.CONFIG / "select.json", json.dumps(cmd).encode())
 
 
-def defer_image(answer, accepted, diag=None, progress=None):
-    """Optionally wait for a faster authenticated report before offering a large OTA."""
-    # No effect on trial confirmation, voice control, or image requests in progress.
-    if accepted is None or not answer.get("sha"):
-        return False
-    try:
-        pref = json.loads((ops.CONFIG / "prefer_fast.json").read_bytes())
-        if pref["sha"] != answer["sha"] or not 0 < pref["until"] - time.time() <= 900:
-            return False
-    except (OSError, KeyError, ValueError, TypeError):
-        return False
-    now = time.monotonic()
-    elapsed = now - accepted
-    # Includes TLS setup and the authenticated report. Only a heuristic:
-    # fast setup cannot guarantee good throughput through the full download.
-    print(f"OTA report_ms={int(elapsed * 1000)}", flush=True)
-    # Issuing a manifest does not prove that the BOX received it. Never wait
-    # forever for a new offset if an offer (or the next connection) was lost.
-    cached = (diag or {}).get("cached")
-    size = answer.get("size", 0)
-    if cached is None or diag.get("sd") != 1 or not 0 <= cached <= size or not size:
-        return elapsed > 1.2
-    if cached == size:
-        return False  # Local validation needs the signed manifest, no new bytes.
-    if progress is None:
-        return elapsed > 1.2
-
-    sha = answer["sha"]
-    if sha not in progress:
-        progress.clear()
-        progress[sha] = (0, now)
-    high, last = progress[sha]
-    age = now - last
-    # Fast links can always try. On slower links, leave room for the device's
-    # own 60s/300s backoff. A poor link gets a periodic chance, not every poll.
-    if elapsed > 1.2 and age < 300 and not (elapsed <= 6 and (cached > high or age >= 120)):
-        return True
-    progress[sha] = (max(high, cached), now)
-    print(f"OTA resume offer cached={cached} age_s={int(age)}", flush=True)
-    return False
-
-
 # Single migration from the specific installed V2 build. Both firmware hashes
 # are also pinned in the bridge. Never mark a bridge as a healthy speaker.
 FROM_SHA = "9e29ba2109896ec90c4ced99bc24970d277cfdabf4321f563a7a362bb7725663"
@@ -185,7 +143,7 @@ def rescue_action(m, row, answer):
                       and time.time() < m["window"]) else {}
 
 
-def transfer(conn, token, accepted=None, progress=None):
+def transfer(conn, token, accepted=None):
     # Authenticate this TLS session without transmitting the provisioning token.
     nonce = secrets.token_bytes(32)
     conn.sendall(nonce)
@@ -200,8 +158,11 @@ def transfer(conn, token, accepted=None, progress=None):
         diag = row.pop("diag", None)
         answer = ops.record(row, diagnostics=diag)
         answer = rescue_action(ops.release(), row, answer)
-        if defer_image(answer, accepted, diag, progress):
-            answer = {}
+        # Link speed and cache progress are diagnostic only. A lost reply
+        # must never prevent the next idle report from receiving the manifest.
+        if accepted is not None and answer.get("sha"):
+            ms = int((time.monotonic() - accepted) * 1000)
+            print(f"OTA report_ms={ms} offer cached={(diag or {}).get('cached')}", flush=True)
         if not answer and not row["pending"]:
             cmd = ops.CONFIG / "stop.json"
             if cmd.exists():
@@ -286,7 +247,6 @@ def serve():
     if len(token) != 64:
         raise ValueError("Invalid pairing")
     expires = int((HERE / "until").read_text())
-    progress = {}  # One paired BOX, one active release, serial connections.
     with socket.create_server(("0.0.0.0", PORT), backlog=4) as server:
         limit_segment(server, HERE / "visit-mss")
         server.settimeout(1)
@@ -304,7 +264,7 @@ def serve():
                     sock.settimeout(7)
                     with tls.wrap_socket(sock, server_side=True) as conn:
                         phase = "transfer"
-                        transfer(conn, token, accepted, progress)
+                        transfer(conn, token, accepted)
             except (EOFError, OSError, ValueError, TypeError, RecursionError) as exc:
                 print(type(exc).__name__, phase, flush=True)
 

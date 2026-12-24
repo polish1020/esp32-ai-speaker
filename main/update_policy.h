@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// One retry budget per signed image, kept in RAM to avoid wearing out NVS.
+// Limit install attempts per signed image. Network stalls during SD staging do not count.
 typedef struct {
     char digest[65];
     unsigned starts;

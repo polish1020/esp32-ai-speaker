@@ -298,7 +298,7 @@ bool ops_idle(void) {
 
 // True means this pass is done. False enters normal installation with either
 // an open, complete file or the existing streaming fallback (no usable SD).
-static bool stage_sd(FILE **source, const char *hash, int size, update_budget_t *budget) {
+static bool stage_sd(FILE **source, const char *hash, int size) {
     if (!direct() || !sd_mounted() || cache_disabled)
         return false;
     int offset;
@@ -342,7 +342,9 @@ static bool stage_sd(FILE **source, const char *hash, int size, update_budget_t 
         cache_bytes = 0;
         ops_log("download_failed");
     } else if (cache_bytes == (unsigned)offset && ops_idle()) {
-        update_failed(budget, hash, now_ms());
+        // The SD staging pass has not erased or programmed any OTA sector.
+        // Keep the partial file and try again on the next signed idle offer.
+        // Only an actual install failure consumes the flash retry budget.
         ops_log("download_failed");
     }
     return true;
@@ -497,7 +499,7 @@ static void process(cJSON *obj, state_t s) {
         return;
     }
     FILE *source = NULL;
-    if (stage_sd(&source, hash, size->valueint, &budget))
+    if (stage_sd(&source, hash, size->valueint))
         return;
     if (!ops_idle() || !control_lock_update()) {
         if (source)

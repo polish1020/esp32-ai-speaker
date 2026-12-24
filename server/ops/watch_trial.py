@@ -1,7 +1,6 @@
 """One explicitly selected BOX release. No publishing, reboots or new network listeners."""
 import argparse
 import importlib.util
-import json
 import re
 import time
 from hashlib import sha256
@@ -35,10 +34,9 @@ def watch(visit, source, target, slot, version, restore_agent):
             or sha256((ops.CONFIG / "app.bin").read_bytes()).hexdigest() != target):
         raise ValueError("Expected an unconfirmed regular release matching the image")
     until = min(release["expires"], int((visit.HERE / "until").read_text()))
-    pref = ops.CONFIG / "prefer_fast.json"
     approved = None
     failures = set()
-    last, refresh = 0, 0
+    last = 0
     installed = False
     print("watching", version, flush=True)
     while True:
@@ -51,12 +49,6 @@ def watch(visit, source, target, slot, version, restore_agent):
             break
         if now >= until:
             break
-        # Refresh only the matching quality gate, never the signed release expiry.
-        if now >= refresh and not approved:
-            if pref.exists() and json.loads(pref.read_bytes()).get("sha") != target:
-                raise ValueError("Another transfer policy is configured")
-            ops.atomic(pref, json.dumps(dict(sha=target, until=int(now)+780)).encode())
-            refresh = now + 540
         rows = ops.latest(1)
         if rows and rows[-1][0] != last:
             last, stamp, row = rows[-1]
@@ -68,7 +60,7 @@ def watch(visit, source, target, slot, version, restore_agent):
                     if name in ("rollback", "verify_failed", "flash_failed", "rejected"):
                         action = "mismatch"
                 print("cached", row.get("diag", {}).get("cached"), "failures", len(failures), flush=True)
-            if action == "mismatch" or len(failures) >= 3:
+            if action == "mismatch":
                 break
             if action == "confirm":
                 if ops.release() != release:
@@ -84,8 +76,6 @@ def watch(visit, source, target, slot, version, restore_agent):
     if ops.release() != release:
         return
     ops.admin("withdraw")
-    if pref.exists() and json.loads(pref.read_bytes()).get("sha") == target:
-        pref.unlink()
     print("withdrawn", "confirmed" if installed else "not confirmed", flush=True)
     if not installed or not restore_agent:
         return

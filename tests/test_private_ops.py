@@ -236,74 +236,20 @@ class PrivateOpsTest(unittest.TestCase):
         (self.root / "app.bin").write_bytes(b"x" + image[1:])
         self.assertIsNone(resume(1))
 
-    def test_prefer_quick_link_is_optional_and_bounded(self):
-        pref = self.root / "prefer_fast.json"
-        answer = {"sha": "a" * 64}
-        now = int(time.time())
-        with patch("time.monotonic", return_value=10):
-            self.assertFalse(visit.defer_image(answer, 5))
-            pref.write_text("invalid")
-            self.assertFalse(visit.defer_image(answer, 5))
-            for until in (now-1, now+1000):
-                pref.write_text(json.dumps(dict(answer, until=until)))
-                self.assertFalse(visit.defer_image(answer, 5))
-            pref.write_text(json.dumps(dict(answer, until=now+60)))
-            self.assertTrue(visit.defer_image(answer, 5))
-            self.assertFalse(visit.defer_image(answer, 9.5))
-            self.assertFalse(visit.defer_image({"sha": "b" * 64}, 5))
-            self.assertFalse(visit.defer_image({"confirm": "boot"}, 5))
-
-    def test_resume_window_only_relaxes_for_new_sd_progress(self):
-        progress = {}
-        answer = {"sha": "c" * 64, "size": 500}
-        pref = self.root / "prefer_fast.json"
-        pref.write_text(json.dumps(dict(sha=answer["sha"], until=int(time.time())+300)))
-
-        def deferred(offset, elapsed=4, sd=1):
-            return visit.defer_image(answer, 10 - elapsed, dict(sd=sd, cached=offset), progress)
-
-        with patch("time.monotonic", return_value=10):
-            self.assertTrue(deferred(0))
-            self.assertTrue(deferred(30, sd=0))
-            self.assertTrue(deferred(30, 6.01))
-            self.assertFalse(deferred(30, 6))
-            self.assertTrue(deferred(30))
-            self.assertTrue(deferred(20))
-            self.assertFalse(deferred(30, 1))
-            self.assertFalse(deferred(400, 1))
-            self.assertTrue(deferred(400))
-            self.assertTrue(deferred(501))
-            self.assertFalse(deferred(500, 8))
-            self.assertFalse(deferred(500, 8))
-            answer["sha"] = "d" * 64
-            pref.write_text(json.dumps(dict(sha=answer["sha"], until=int(time.time())+300)))
-            self.assertFalse(deferred(5))
-
-    def test_lost_manifest_is_reoffered_without_offset_change(self):
-        pref = self.root / "prefer_fast.json"
-        answer = dict(sha="a" * 64, size=1000)
-        pref.write_text(json.dumps(dict(sha=answer["sha"], until=int(time.time()) + 600)))
-        progress = {}
-
-        def deferred(now, delay, offset=100, sd=1):
-            with patch("time.monotonic", return_value=now):
-                return visit.defer_image(answer, now-delay, dict(sd=sd, cached=offset), progress)
-
-        self.assertFalse(deferred(10, 4))
-        self.assertTrue(deferred(129, 4))
-        self.assertFalse(deferred(130, 4))
-        self.assertTrue(deferred(250, 8))
-        self.assertTrue(deferred(429, 8))
-        self.assertTrue(deferred(430, 8, sd=0))
-        self.assertTrue(deferred(430, 8, offset=1001))
-        self.assertFalse(deferred(430, 8))
-        self.assertTrue(deferred(431, 2))
-        self.assertFalse(deferred(432, 4, offset=200))
-        self.assertFalse(deferred(433, 1, offset=200))
-        self.assertFalse(deferred(434, 8, offset=1000))
-        progress.clear()
-        self.assertTrue(deferred(500, 4, offset=0))
-        self.assertFalse(deferred(620, 4, offset=0))
+    def test_every_eligible_report_receives_manifest_even_with_old_preferences(self):
+        entry = dict(sha="a"*64, size=500, version="0.4.31", sig="test", expires=int(time.time())+600)
+        (self.root / "release.json").write_text(json.dumps(entry))
+        (self.root / "prefer_fast.json").write_text(json.dumps(dict(sha=entry["sha"], until=entry["expires"])))
+        for delay in (0.1, 4, 9, 45, 600):
+            client = Peer(self.key, b"R", json.dumps(sample()).encode())
+            visit.transfer(client, self.key, time.monotonic()-delay)
+            self.assertEqual(json.loads(client.output), entry)
+        for changes in (dict(state="Speaking"), dict(pending=True), dict(afe=False),
+                        dict(attempt=entry["sha"]), dict(version="0.4.31")):
+            self.assertEqual(self.report(dict(sample(), **changes)), {})
+        self.assertIsNone(self.report(sample(), key=b"unpaired"))
+        with patch("time.time", return_value=entry["expires"]):
+            self.assertEqual(self.report(sample()), {})
 
     def test_authenticated_resume_across_interrupted_downloads(self):
         image = bytes(range(256)) * 300
@@ -318,12 +264,11 @@ class PrivateOpsTest(unittest.TestCase):
                               "backlog internal").split(), 0)
         diag.update(self.diag)
         cache = bytearray(image[:4096])
-        progress = {}
 
         def offer(elapsed):
             row = dict(sample(), diag=dict(diag, sd=1, cached=len(cache)))
             client = Peer(self.key, b"R", json.dumps(row).encode())
-            visit.transfer(client, self.key, time.monotonic()-elapsed, progress)
+            visit.transfer(client, self.key, time.monotonic()-elapsed)
             return json.loads(client.output)
 
         class InterruptedPeer(Peer):
@@ -333,9 +278,9 @@ class PrivateOpsTest(unittest.TestCase):
                 super().sendall(data)
 
         while len(cache) < len(image):
-            self.assertEqual(offer(7), {})
+            self.assertEqual(offer(7), entry)
             self.assertEqual(offer(5), entry)
-            self.assertEqual(offer(4), {})
+            self.assertEqual(offer(4), entry)
             client = InterruptedPeer(self.key, b"I", digest.encode() + struct.pack("!I", len(cache)))
             try:
                 visit.transfer(client, self.key)
