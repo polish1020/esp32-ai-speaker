@@ -55,7 +55,7 @@ def queue_selection(target):
     ops.atomic(ops.CONFIG / "select.json", json.dumps(cmd).encode())
 
 
-def defer_image(answer, accepted):
+def defer_image(answer, accepted, diag=None, progress=None):
     """Optionally wait for a faster authenticated report before offering a large OTA."""
     # No effect on trial confirmation, voice control, or image requests in progress.
     if accepted is None or not answer.get("sha"):
@@ -70,6 +70,18 @@ def defer_image(answer, accepted):
     # Includes TLS setup and the authenticated report. Only a heuristic:
     # fast setup cannot guarantee good throughput through the full download.
     print(f"OTA report_ms={int(elapsed * 1000)}", flush=True)
+    # A complete SD cache only needs a signed manifest to start local verification.
+    # For a partial cache, allow a slower offer once per advancing offset. A
+    # stalled device must wait for a quick link to protect its three-try budget.
+    cached = (diag or {}).get("cached", 0)
+    if cached > 0 and diag.get("sd") == 1 and cached <= answer.get("size", 0):
+        if cached == answer["size"]:
+            return False
+        if progress is not None and cached > progress.get(answer["sha"], 0) and elapsed <= 6:
+            progress.clear()
+            progress[answer["sha"]] = cached
+            print(f"OTA resume offer cached={cached}", flush=True)
+            return False
     return elapsed > 1.2
 
 
@@ -161,7 +173,7 @@ def rescue_action(m, row, answer):
                       and time.time() < m["window"]) else {}
 
 
-def transfer(conn, token, accepted=None):
+def transfer(conn, token, accepted=None, progress=None):
     # Authenticate this TLS session without transmitting the provisioning token.
     nonce = secrets.token_bytes(32)
     conn.sendall(nonce)
@@ -176,7 +188,7 @@ def transfer(conn, token, accepted=None):
         diag = row.pop("diag", None)
         answer = ops.record(row, diagnostics=diag)
         answer = rescue_action(ops.release(), row, answer)
-        if defer_image(answer, accepted):
+        if defer_image(answer, accepted, diag, progress):
             answer = {}
         if not answer and not row["pending"]:
             cmd = ops.CONFIG / "stop.json"
@@ -259,6 +271,7 @@ def serve():
     if len(token) != 64:
         raise ValueError("Invalid pairing")
     expires = int((HERE / "until").read_text())
+    progress = {}  # One paired BOX, one active release, serial connections.
     with socket.create_server(("0.0.0.0", PORT), backlog=4) as server:
         limit_segment(server, HERE / "visit-mss")
         server.settimeout(1)
@@ -276,7 +289,7 @@ def serve():
                     sock.settimeout(7)
                     with tls.wrap_socket(sock, server_side=True) as conn:
                         phase = "transfer"
-                        transfer(conn, token, accepted)
+                        transfer(conn, token, accepted, progress)
             except (EOFError, OSError, ValueError, TypeError, RecursionError) as exc:
                 print(type(exc).__name__, phase, flush=True)
 

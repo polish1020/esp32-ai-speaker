@@ -251,6 +251,73 @@ class PrivateOpsTest(unittest.TestCase):
             self.assertFalse(visit.defer_image({"sha": "b" * 64}, 5))
             self.assertFalse(visit.defer_image({"confirm": "boot"}, 5))
 
+    def test_resume_window_only_relaxes_for_new_sd_progress(self):
+        progress = {}
+        answer = {"sha": "c" * 64, "size": 500}
+        pref = self.root / "prefer_fast.json"
+        pref.write_text(json.dumps(dict(sha=answer["sha"], until=int(time.time())+300)))
+
+        def deferred(offset, elapsed=4, sd=1):
+            return visit.defer_image(answer, 10 - elapsed, dict(sd=sd, cached=offset), progress)
+
+        with patch("time.monotonic", return_value=10):
+            self.assertTrue(deferred(0))
+            self.assertTrue(deferred(30, sd=0))
+            self.assertTrue(deferred(30, 6.01))
+            self.assertFalse(deferred(30, 6))
+            self.assertTrue(deferred(30))
+            self.assertTrue(deferred(20))
+            self.assertFalse(deferred(30, 1))
+            self.assertFalse(deferred(400, 1))
+            self.assertTrue(deferred(400))
+            self.assertTrue(deferred(501))
+            self.assertFalse(deferred(500, 8))
+            self.assertFalse(deferred(500, 8))
+            answer["sha"] = "d" * 64
+            pref.write_text(json.dumps(dict(sha=answer["sha"], until=int(time.time())+300)))
+            self.assertFalse(deferred(5))
+
+    def test_authenticated_resume_across_interrupted_downloads(self):
+        image = bytes(range(256)) * 300
+        digest = sha256(image).hexdigest()
+        entry = dict(sha=digest, size=len(image), version="0.4.31", sig="test",
+                     expires=int(time.time()) + 600)
+        (self.root / "release.json").write_text(json.dumps(entry))
+        (self.root / "app.bin").write_bytes(image)
+        (self.root / "prefer_fast.json").write_text(json.dumps(dict(sha=digest, until=entry["expires"])))
+        diag = dict.fromkeys(("vad candidates speech joined_ms start_ms final_ms text_ms pcm_ms "
+                              "farewell_ms exits cpu0 cpu1 ui_ms flush_ms polls press rssi_loss "
+                              "backlog internal").split(), 0)
+        diag.update(self.diag)
+        cache = bytearray(image[:4096])
+        progress = {}
+
+        def offer(elapsed):
+            row = dict(sample(), diag=dict(diag, sd=1, cached=len(cache)))
+            client = Peer(self.key, b"R", json.dumps(row).encode())
+            visit.transfer(client, self.key, time.monotonic()-elapsed, progress)
+            return json.loads(client.output)
+
+        class InterruptedPeer(Peer):
+            def sendall(self, data):
+                if self.output is not None and len(self.output) >= 8192:
+                    raise BrokenPipeError()
+                super().sendall(data)
+
+        while len(cache) < len(image):
+            self.assertEqual(offer(7), {})
+            self.assertEqual(offer(5), entry)
+            self.assertEqual(offer(4), {})
+            client = InterruptedPeer(self.key, b"I", digest.encode() + struct.pack("!I", len(cache)))
+            try:
+                visit.transfer(client, self.key)
+            except BrokenPipeError:
+                pass
+            self.assertTrue(client.output)
+            cache.extend(client.output)
+        self.assertEqual(offer(8), entry)
+        self.assertEqual(cache, image)
+
     def test_existing_admin_is_default(self):
         self.assertEqual(cloud_ops.admin(None), cloud_ops.ADMIN)
         with patch("sys.argv", ["cloud_ops", "--instance", "test", "--private-ip", "stop"]), \
