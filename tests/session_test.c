@@ -1,7 +1,29 @@
 #include "session.h"
 #include <assert.h>
 #include <stdio.h>
+
+static void test_farewell_tail(void) {
+    // Replay offsets are relative to first PCM. Duration is a test variable:
+    // the server trace has no measurement of the last DAC write.
+    const int asr_at = 121 + 802;
+    for (int drain = 121; drain <= asr_at; drain++) {
+        const int elapsed = asr_at - drain;
+        assert(farewell_tail(AGENT, elapsed, true, true) == TAIL_WAIT);
+        assert(farewell_tail(AGENT, elapsed, true, false) == TAIL_CANCEL);
+    }
+    // A stale epoch or a changed stream wins even at the deadline.
+    assert(farewell_tail(AGENT, 1199, true, true) == TAIL_WAIT);
+    assert(farewell_tail(AGENT, 1200, true, true) == TAIL_EXIT);
+    assert(farewell_tail(AGENT, 1200, false, true) == TAIL_CANCEL);
+    assert(farewell_tail(AGENT, 1201, true, false) == TAIL_CANCEL);
+    assert(farewell_tail(AGENT, 839, true, true) == TAIL_WAIT);
+    assert(farewell_tail(LOCAL, 349, true, true) == TAIL_WAIT);
+    assert(farewell_tail(LOCAL, 350, true, true) == TAIL_EXIT);
+    assert(farewell_tail(DOUBAO, 350, true, true) == TAIL_EXIT);
+}
+
 int main(void) {
+    test_farewell_tail();
     session_t s = {0};
     assert(!session_reply(&s, 0, 1));
     session_listen(&s, 10);

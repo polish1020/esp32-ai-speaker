@@ -38,6 +38,15 @@ bool session_expire(session_t *s, int64_t now) {
     return true;
 }
 
+tail_action_t farewell_tail(provider_t provider, int64_t elapsed_ms, bool same_epoch, bool same_stream) {
+    if (!same_epoch || !same_stream)
+        return TAIL_CANCEL;
+    // BOX/DSH replays took 802-839 ms to report speech start. Allow some
+    // network jitter after the last write, without extending other providers.
+    const int guard_ms = provider == AGENT ? 1200 : 350;
+    return elapsed_ms < guard_ms ? TAIL_WAIT : TAIL_EXIT;
+}
+
 const char *phase_name(phase_t p) {
     return p == IDLE ? "Idle" : p == LISTENING ? "Listening" : "Speaking";
 }

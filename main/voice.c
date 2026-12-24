@@ -168,9 +168,14 @@ static void playback(void *arg) {
             // Allow the last DAC samples and an in-flight ASR start to arrive.
             // cut_audio changes stream_id immediately, even before the UI task runs.
             if (b.type == FAREWELL) {
-                int64_t until = now_ms() + 350;
-                while (b.id == stream_id && now_ms() < until)
+                const int64_t drained = now_ms();
+                const provider_t provider = active_provider;
+                tail_action_t action;
+                while ((action = farewell_tail(provider, now_ms() - drained, b.epoch == live,
+                                               b.id == stream_id)) == TAIL_WAIT)
                     vTaskDelay(pdMS_TO_TICKS(10));
+                if (action == TAIL_CANCEL)
+                    continue;
             }
             if (b.id == stream_id && b.epoch == live)
                 post((speaker_event_t){.kind = b.type == FAREWELL ? FAREWELL_END : PLAY_END,

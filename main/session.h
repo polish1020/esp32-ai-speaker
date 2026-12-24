@@ -24,5 +24,7 @@ int local_switch(const char *text);
 
 typedef enum { NO_ACTION, LOUDER, QUIETER, BRIGHTER, DIMMER } device_action_t;
 bool is_farewell(const char *text);
+typedef enum { TAIL_WAIT, TAIL_CANCEL, TAIL_EXIT } tail_action_t;
+tail_action_t farewell_tail(provider_t provider, int64_t elapsed_ms, bool same_epoch, bool same_stream);
 device_action_t local_action(const char *text);
 int adjust_level(int current, int step, int minimum);
