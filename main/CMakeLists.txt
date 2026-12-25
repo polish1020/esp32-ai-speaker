@@ -3,3 +3,9 @@ idf_component_register(SRCS "main.c" "dial.c" "caption_font.c" "session.c" "cont
     EMBED_FILES "fonts/caption.2bpp"
     INCLUDE_DIRS "." "vendor/LCD_Driver" "vendor/LCD_Driver/esp_lcd_st77916"
     "vendor/Touch_Driver" "vendor/Touch_Driver/esp_lcd_touch" "vendor/EXIO" "vendor/LVGL_Driver")
+
+# One-time, private migration build. Ordinary upgrades use the signed NVS copy.
+if(BOX_LINK_FILE)
+    target_add_binary_data(${COMPONENT_LIB} "${BOX_LINK_FILE}" TEXT RENAME_TO box_link_json)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE BOX_ENROLL=1)
+endif()

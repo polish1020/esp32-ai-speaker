@@ -217,7 +217,13 @@ def record(r, *, diagnostics=None):
         storage = counters | {"sd", "cached"}
         mesh = storage | {"node", "channel", "scans", "moves"}
         ota = mesh | {"ota_bytes", "ota_connect_ms", "ota_read_ms", "ota_write_ms"}
-        if (type(diagnostics) is not dict or set(diagnostics) not in (base, base | trace, counters, storage, mesh, ota)
+        link = ota | {
+            "guard", "tool_online", "voice_probe", "rx_overruns",
+            "clip_frames", "guard_late_ms", "guard_quiet_ms", "wake_audio_ms",
+            "wake_compute_ms", "keyword_breaks", "queued_frames", "sent_frames",
+            "read_errors", "send_errors", "send_max_ms", "guarded_samples",
+        }
+        if (type(diagnostics) is not dict or set(diagnostics) not in (base, base | trace, counters, storage, mesh, ota, link)
                 or ("channel" in diagnostics and diagnostics["channel"] not in range(15))
                 or any(type(v) is not int or not 0 <= v <= 0xFFFFFFFF for v in diagnostics.values())):
             raise ValueError("Invalid device counters")

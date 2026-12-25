@@ -166,10 +166,15 @@ class PrivateOpsTest(unittest.TestCase):
         storage = {**extended, **perf, "sd": 1, "cached": 41034}
         mesh = dict(storage, node=4294967295, channel=11, scans=4, moves=1)
         ota = dict(mesh, ota_bytes=8192, ota_connect_ms=100, ota_read_ms=500, ota_write_ms=10)
-        for diag in (self.diag, extended, {**extended, **perf}, storage, mesh, ota):
+        link = dict(ota, **dict.fromkeys((
+            "guard tool_online voice_probe rx_overruns clip_frames guard_late_ms guard_quiet_ms "
+            "wake_audio_ms wake_compute_ms keyword_breaks queued_frames sent_frames "
+            "read_errors send_errors send_max_ms guarded_samples").split(), 1))
+        for diag in (self.diag, extended, {**extended, **perf}, storage, mesh, ota, link):
             self.assertEqual(self.report(dict(sample(), diag=diag)), {})
             self.assertEqual(visit.ops.latest(1)[0][2]["diag"], diag)
-        for bad in (dict(ota, channel=15), dict(ota, ota_bytes=-1), dict(mesh, ota_bytes=1),
+        for bad in (dict(link, ssid="home"), dict(link, guard=True),
+                    dict(ota, channel=15), dict(ota, ota_bytes=-1), dict(mesh, ota_bytes=1),
                     dict(mesh, channel=15), dict(mesh, node="MAC"), dict(mesh, ssid="hidden"),
                     dict(storage, scans=2), dict(self.diag, vad=2), dict(extended, text_ms="no"),
                     dict(extended, transcript=1), dict(extended, speech=-1)):

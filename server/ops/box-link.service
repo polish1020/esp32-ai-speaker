@@ -1,0 +1,24 @@
+[Unit]
+Description=Paired BOX management
+After=network.target
+[Service]
+User=speaker-ops
+Group=speaker-ops
+ExecStart=/usr/bin/python3 -I /opt/box-link/private_ops.py serve
+StateDirectory=box-link
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+UMask=0077
+Restart=on-failure
+RestartSec=8
+MemoryMax=96M
+[Install]
+WantedBy=multi-user.target

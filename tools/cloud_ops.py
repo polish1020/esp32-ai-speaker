@@ -15,6 +15,8 @@ ADMIN = "python3 -I /opt/speaker-ops/ops.py"
 
 
 def admin(args):
+    if getattr(args, "link", False):
+        return "python3 -I /opt/box-link/private_ops.py"
     if getattr(args, "private_ip", False):
         return "python3 -I /opt/box-visit/private_ops.py"
     return ADMIN
@@ -90,7 +92,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--region", default=os.getenv("BOX_REGION", "cn-shanghai"))
     parser.add_argument("--instance", default=os.getenv("BOX_INSTANCE"))
-    parser.add_argument("--private-ip", action="store_true", help="Use the temporary BOX service")
+    transport = parser.add_mutually_exclusive_group()
+    transport.add_argument("--link", action="store_true", help="Use the paired long-term BOX service")
+    transport.add_argument("--private-ip", action="store_true", help="Use the temporary BOX service")
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("reboot", help="Request one idle reboot on BOX 0.4.34+")
     sub.add_parser("reboot-status", help="Compare the latest boot with the reboot request")
@@ -120,8 +124,8 @@ def main():
             parser.error("Rebuild the expected version before publishing")
         print(upload(a, image, run))
         return
-    if a.action in ("stop", "select") and not a.private_ip:
-        parser.error(f"{a.action} requires --private-ip")
+    if a.action in ("stop", "select") and not (a.private_ip or a.link):
+        parser.error(f"{a.action} requires --link or --private-ip")
     cmd = admin(a) + " " + a.action
     if a.action == "select":
         cmd += " " + a.provider

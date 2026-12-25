@@ -1,5 +1,7 @@
 // Outbound-only management. No serial logs, transcripts, arbitrary URLs or commands.
 #include "ops.h"
+#include "device_tools.h"
+#include "bsp_board.h"
 #include "ota_cache.h"
 #include <unistd.h>
 #include "local.h"
@@ -47,7 +49,7 @@ void cpu_sample(cpu_sample_t *previous, unsigned busy[2]) {
 #endif
 }
 voice_trace_t voice_trace;
-#define BATCH 16
+#define BATCH 10
 typedef struct {
     uint32_t ms;
     const char *name;
@@ -119,15 +121,18 @@ static bool verify(const char *msg, const char *sig) {
 
 // Only a profile signed by the paired OTA key may select this transport.
 // A USB profile does not replace any of the original three pairings.
+#define LINK_PORT 38445
+#define LINK_VOICE_PORT 38446
 #define VISIT_PORT 38443
 #define VOICE_VISIT_PORT 38444
 typedef struct {
     char ip[16], cert[896];
     uint32_t until;
+    uint16_t port;
 } visit_t;
 static visit_t visit, voice_visit;
 
-static bool parse_visit(cJSON *root, visit_t *v, bool voice) {
+static bool parse_visit(cJSON *root, visit_t *v, bool voice, bool link) {
     const char *ip = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "visit"));
     const char *pem = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "cert"));
     const char *sig = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "sig"));
@@ -138,10 +143,13 @@ static bool parse_visit(cJSON *root, visit_t *v, bool voice) {
         until->valuedouble <= 0 || until->valuedouble != until->valueint || !pub[0])
         return false;
     char msg[1024];
-    snprintf(msg, sizeof msg, "%s %s %d %d\n%s", voice ? "box-voice-visit-v1" : "box-visit-v1",
-             ip, voice ? VOICE_VISIT_PORT : VISIT_PORT, until->valueint, pem);
-    if (!verify(msg, sig))
+    const char *role = link ? (voice ? "box-link-voice-v1" : "box-link-ops-v1")
+                            : (voice ? "box-voice-visit-v1" : "box-visit-v1");
+    int port = link ? (voice ? LINK_VOICE_PORT : LINK_PORT) : (voice ? VOICE_VISIT_PORT : VISIT_PORT);
+    int n = snprintf(msg, sizeof msg, "%s %s %d %d\n%s", role, ip, port, until->valueint, pem);
+    if (n <= 0 || n >= sizeof msg || !verify(msg, sig))
         return false;
+    v->port = port;
     strcpy(v->ip, ip);
     strcpy(v->cert, pem);
     v->until = until->valueint;
@@ -154,7 +162,7 @@ bool ops_save_visit(const char *json) {
     visit_t *v = calloc(1, sizeof(*v));
     time_t now = time(NULL);
     bool voice = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "voice_visit"));
-    bool valid = v && parse_visit(root, v, voice) && now >= 1704067200 &&
+    bool valid = v && parse_visit(root, v, voice, false) && now >= 1704067200 &&
                  v->until > now && v->until - now <= 48 * 3600;
     free(v);
     cJSON_Delete(root);
@@ -174,11 +182,52 @@ static void load_visit(nvs_handle_t h, bool voice) {
     char *data = malloc(len);
     if (data && nvs_get_str(h, key, data, &len) == ESP_OK) {
         cJSON *root = cJSON_ParseWithOpts(data, NULL, true);
-        if (!parse_visit(root, voice ? &voice_visit : &visit, voice))
+        if (!parse_visit(root, voice ? &voice_visit : &visit, voice, false))
             ESP_LOGW("ops", "Rejected temporary management profile");
         cJSON_Delete(root);
     }
     free(data);
+}
+
+// A single NVS blob keeps both signed routes atomic. Legacy USB profiles
+// remain untouched for rollback. No device secret is present in the seed.
+static bool accept_link(nvs_handle_t h, const char *json, bool persist) {
+    if (!json || strlen(json) >= 2304)
+        return false;
+    cJSON *pair = cJSON_ParseWithOpts(json, NULL, true);
+    visit_t *v = calloc(2, sizeof(*v));
+    bool ok = pair && v && parse_visit(cJSON_GetObjectItemCaseSensitive(pair, "ops"), v, false, true) &&
+              parse_visit(cJSON_GetObjectItemCaseSensitive(pair, "voice"), v+1, true, true) &&
+              v[0].until == v[1].until && v[0].until > visit.until &&
+              !strcmp(v[0].ip, v[1].ip) && strcmp(v[0].cert, v[1].cert) &&
+              !strcmp(v[0].ip, visit.ip) && !strcmp(v[1].ip, voice_visit.ip);
+    if (ok && persist)
+        ok = nvs_set_blob(h, "link", json, strlen(json)+1) == ESP_OK && nvs_commit(h) == ESP_OK;
+    if (ok) {
+        visit = v[0];
+        voice_visit = v[1];
+    }
+    free(v);
+    cJSON_Delete(pair);
+    return ok;
+}
+
+static void load_link(void) {
+    nvs_handle_t h;
+    if (nvs_open("ops", NVS_READWRITE, &h) != ESP_OK)
+        return;
+    size_t n = 0;
+    if (nvs_get_blob(h, "link", NULL, &n) == ESP_OK && n > 1 && n <= 2304) {
+        char *buf = malloc(n);
+        if (buf && nvs_get_blob(h, "link", buf, &n) == ESP_OK && !buf[n-1])
+            accept_link(h, buf, false);
+        free(buf);
+    }
+#ifdef BOX_ENROLL
+    extern const char seed[] asm("_binary_box_link_json_start");
+    accept_link(h, seed, true);
+#endif
+    nvs_close(h);
 }
 
 // A management-only signature never authorizes forwarding a voice credential.
@@ -186,7 +235,7 @@ const char *ops_voice_visit(char *url, size_t size) {
     time_t now = time(NULL);
     if (now < 1704067200 || now >= voice_visit.until)
         return NULL;
-    int n = snprintf(url, size, "wss://%s:%d/speaker/voice/v1", voice_visit.ip, VOICE_VISIT_PORT);
+    int n = snprintf(url, size, "wss://%s:%d/speaker/voice/v1", voice_visit.ip, voice_visit.port);
     return n > 0 && n < size ? voice_visit.cert : NULL;
 }
 
@@ -196,7 +245,7 @@ const char *ops_tool_visit(const char *ip, char *url, size_t size, time_t *until
     time_t now = time(NULL);
     if (now < 1704067200 || now >= voice_visit.until || strcmp(ip, voice_visit.ip))
         return NULL;
-    int n = snprintf(url, size, "wss://%s:%d/speaker/v1", ip, VOICE_VISIT_PORT);
+    int n = snprintf(url, size, "wss://%s:%d/speaker/v1", ip, voice_visit.port);
     if (n <= 0 || n >= size)
         return NULL;
     *until = voice_visit.until;
@@ -238,7 +287,7 @@ static esp_tls_t *open_direct(const char *digest, uint32_t offset, int *len) {
     uint32_t size = htonl(strlen(body) + (offset ? sizeof start : 0));
     header[32] = digest ? 'I' : 'R';
     memcpy(header + 33, &size, sizeof size);
-    if (esp_tls_conn_new_sync(visit.ip, strlen(visit.ip), VISIT_PORT, &cfg, tls) != 1 ||
+    if (esp_tls_conn_new_sync(visit.ip, strlen(visit.ip), visit.port, &cfg, tls) != 1 ||
         !transfer(tls, nonce, sizeof nonce, false) ||
         mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
                         (const unsigned char *)auth + 7, 64, nonce, sizeof nonce, header) ||
@@ -646,6 +695,31 @@ static bool heartbeat(state_t s) {
             sd_pass.bytes, sd_pass.connect_ms, sd_pass.read_ms, sd_pass.write_ms);
         if (extra < 0 || extra >= sizeof report - pos)
             return false;
+        if (visit.port == LINK_PORT) {
+            // Standby is off during trials. Verify the voice upgrade without
+            // creating a conversation or sending any microphone audio.
+            static bool probe;
+            static unsigned tries;
+            if (s.pending && !probe && tries < 3 && now_ms() >= 12000 && s.healthy &&
+                s.phase == IDLE && s.provider == AGENT && device_tools_online()) {
+                tries++;
+                probe = agent_visit_probe();
+            }
+            pos += extra - 2;
+            int more = snprintf(report + pos, sizeof report - pos,
+                ",\"guard\":%u,\"tool_online\":%u,\"voice_probe\":%u,\"rx_overruns\":%u"
+                ",\"clip_frames\":%u,\"guard_late_ms\":%u,\"guard_quiet_ms\":%u,\"wake_audio_ms\":%u"
+                ",\"wake_compute_ms\":%u,\"keyword_breaks\":%u,\"queued_frames\":%u,\"sent_frames\":%u"
+                ",\"read_errors\":%u,\"send_errors\":%u,\"send_max_ms\":%u,\"guarded_samples\":%u" "}}",
+                (unsigned)keyword_guard, (unsigned)device_tools_online(), (unsigned)probe,
+                (unsigned)bsp_rx_overruns(), (unsigned)clip_frames, (unsigned)guard_late_ms,
+                (unsigned)guard_quiet_ms, (unsigned)wake_audio_ms, (unsigned)wake_compute_ms,
+                (unsigned)keyword_breaks, (unsigned)queued_frames, (unsigned)sent_frames,
+                (unsigned)read_errors, (unsigned)send_errors, (unsigned)send_max_ms,
+                (unsigned)guarded_samples);
+            if (more < 0 || more >= sizeof report - pos)
+                return false;
+        }
         esp_tls_t *tls = open_direct(NULL, 0, &n);
         if (!tls)
             return false;
@@ -732,6 +806,7 @@ void ops_init(void) {
         }
         nvs_close(h);
     }
+    load_link();
     if (control_pending())
         ops_log("trial");
     if (xTaskCreate(task, "ops", 12288, NULL, 2, NULL) != pdPASS)

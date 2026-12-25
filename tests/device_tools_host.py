@@ -16,8 +16,8 @@ prelude = r"""
 #define VOICE_VISIT_PORT 38444
 static time_t clock_now = 1800000000;
 #define time(p) clock_now
-static struct { char ip[16], cert[16]; time_t until; } voice_visit =
-    {"192.0.2.5", "cert", 1800000100};
+static struct { char ip[16], cert[16]; time_t until; int port; } voice_visit =
+    {"192.0.2.5", "cert", 1800000100, VOICE_VISIT_PORT};
 typedef struct { int generation, id; time_t expires; } device_call_t;
 static device_call_t call = {2, 3, 1800000005};
 static int incoming=1, outgoing, generation=2, last_id=2, repeated;

@@ -1,8 +1,9 @@
-"""Temporary BOX management transport. Run as speaker-ops, never as root."""
+"""Paired BOX management transport. Run as speaker-ops, never as root."""
 
 import hashlib
 import hmac
 import importlib.util
+import ipaddress
 import json
 import os
 import secrets
@@ -10,8 +11,10 @@ import select
 import socket
 import ssl
 import struct
+import subprocess
 import sys
 import time
+import threading
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -20,9 +23,11 @@ ops = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ops)
 KEYS = ops.CONFIG
 ops.CONFIG = HERE / "release"
-ops.DATA = Path("/var/lib/box-visit")
-PORT = 38443
-VOICE_PORT = 38444
+# A separate installation with its own database, pins and release.
+LINK = HERE.name == "box-link"
+ops.DATA = Path("/var/lib/box-link" if LINK else "/var/lib/box-visit")
+PORT = 38445 if LINK else 38443
+VOICE_PORT = 38446 if LINK else 38444
 
 
 def exact(conn, n):
@@ -341,34 +346,70 @@ def serve():
     if len(token) != 64:
         raise ValueError("Invalid pairing")
     expires = int((HERE / "until").read_text())
-    with socket.create_server(("0.0.0.0", PORT), backlog=4) as server:
+    # A stalled TLS client must not hold up the paired speaker. Keep memory
+    # bounded even before proof of possession. No dependency on WAN source IP.
+    slots = threading.BoundedSemaphore(8)
+
+    def handle(sock, accepted):
+        phase = "tls"
+        try:
+            with sock:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 32768)
+                tune_link(sock)
+                sock.settimeout(7)
+                with tls.wrap_socket(sock, server_side=True) as conn:
+                    phase = "transfer"
+                    transfer(conn, token, accepted, server)
+                    log_link(conn)
+        except (EOFError, OSError, ValueError, TypeError, RecursionError) as exc:
+            print(type(exc).__name__, phase, flush=True)
+        finally:
+            slots.release()
+
+    with socket.create_server(("0.0.0.0", PORT), backlog=12) as server:
         limit_segment(server, HERE / "visit-mss")
         server.settimeout(1)
         while time.time() < expires:
             try:
                 sock, _ = server.accept()
-                accepted = time.monotonic()
             except TimeoutError:
                 continue
-            phase = "tls"
-            try:
-                with sock:
-                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 32768)
-                    tune_link(sock)
-                    sock.settimeout(7)
-                    with tls.wrap_socket(sock, server_side=True) as conn:
-                        phase = "transfer"
-                        try:
-                            transfer(conn, token, accepted, server)
-                        finally:
-                            log_link(conn)
-            except (EOFError, OSError, ValueError, TypeError, RecursionError) as exc:
-                print(type(exc).__name__, phase, flush=True)
+            if not slots.acquire(blocking=False):
+                sock.close()
+                continue
+            if LINK:
+                threading.Thread(target=handle, args=(sock, time.monotonic()), daemon=True).start()
+            else:
+                handle(sock, time.monotonic())
+
+
+def enrollment(ip, expiry, directory, keys):
+    """Signed public pins only. Two distinct signatures prevent role substitution."""
+    ip = str(ipaddress.IPv4Address(ip))
+    if not time.time() < expiry <= 2147483647:
+        raise ValueError("Invalid link lifetime")
+    result = {}
+    for role, port in (("ops", 38445), ("voice", 38446)):
+        crt = directory / ("server.crt" if role == "ops" else "voice.crt")
+        cert = crt.read_text()
+        if len(cert) >= 896 or "PRIVATE" in cert or not cert.startswith("-----BEGIN CERTIFICATE-----"):
+            raise ValueError("Invalid public certificate")
+        check = ["openssl", "x509", "-in", crt, "-noout"]
+        subprocess.run([*check, "-checkend", str(expiry - int(time.time()))],
+                       check=True, capture_output=True)
+        checked = subprocess.run([*check, "-checkip", ip], check=True, capture_output=True)
+        if b"does match certificate" not in checked.stdout:
+            raise ValueError("Certificate must match endpoint")
+        text = f"box-link-{role}-v1 {ip} {port} {expiry}\n{cert}"
+        sig = ops.openssl("dgst", "-sha256", "-sign", keys / "sign.pem", data=text.encode())
+        result[role] = dict(visit=ip, until=expiry, cert=cert, sig=sig.hex())
+    return result
 
 
 def profile(voice=False):
-    import ipaddress
+    if LINK:
+        raise ValueError("Use enrollment on the dedicated link")
     ip = str(ipaddress.IPv4Address(sys.argv[2]))
     expiry = int((HERE / "until").read_text())
     cert = (HERE / "server.crt").read_text()
@@ -386,6 +427,9 @@ def profile(voice=False):
 def main():
     if sys.argv[1:] == ["serve"]:
         serve()
+    elif LINK and len(sys.argv) == 3 and sys.argv[1] == "enrollment":
+        pair = enrollment(sys.argv[2], int((HERE / "until").read_text()), HERE, KEYS)
+        print(json.dumps(pair, separators=(",", ":")))
     elif len(sys.argv) == 4 and sys.argv[1] == "arm-rescue":
         print(arm_rescue(sys.argv[2], sys.argv[3]))
     elif len(sys.argv) == 3 and sys.argv[1] == "rescue-confirm":

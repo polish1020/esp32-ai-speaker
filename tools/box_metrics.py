@@ -27,7 +27,8 @@ def summarize(lines, now):
         stats = {"utc": ts, "age_s": int((now - stamp).total_seconds()),
                  "version": row["version"], "mode": row["provider"], "state": row["state"]}
         for k in ("cpu0", "cpu1", "ui_ms", "flush_ms", "backlog", "internal", "sd", "cached", "channel", "scans", "moves",
-                  "ota_bytes", "ota_connect_ms", "ota_read_ms", "ota_write_ms"):
+                  "ota_bytes", "ota_connect_ms", "ota_read_ms", "ota_write_ms",
+                  "guard", "tool_online", "voice_probe", "send_max_ms"):
             if k in diag and not (k.startswith("cpu") and diag[k] == 101):
                 stats[k] = diag[k]
         if diag.get("rssi_loss"):
@@ -37,7 +38,10 @@ def summarize(lines, now):
         if same:
             elapsed = row["uptime"] - prev["uptime"]
             for k in ("polls", "press", "touch_errors", "vad", "candidates", "wake", "speech",
-                      "tts", "gaps", "dac_errors", "exits", "dropped", "lost"):
+                      "tts", "gaps", "dac_errors", "exits", "dropped", "lost",
+                      "rx_overruns", "clip_frames", "guard_late_ms", "guard_quiet_ms",
+                      "wake_audio_ms", "wake_compute_ms", "keyword_breaks", "queued_frames",
+                      "sent_frames", "read_errors", "send_errors", "guarded_samples"):
                 a, b = (prev, row) if k in ("dropped", "lost") else (before, diag)
                 if k not in a or k not in b or b[k] < a[k]:
                     continue

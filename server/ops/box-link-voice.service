@@ -1,0 +1,18 @@
+[Unit]
+Description=Paired BOX voice and tools TLS
+After=network.target
+[Service]
+DynamicUser=yes
+RuntimeDirectory=box-link-voice
+LoadCredential=voice.key:/opt/box-link-voice/voice.key
+ExecStart=/usr/sbin/nginx -p /run/box-link-voice/ -e stderr -c /opt/box-link-voice/voice.conf
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+Restart=on-failure
+RestartSec=8
+MemoryMax=64M
+[Install]
+WantedBy=multi-user.target
