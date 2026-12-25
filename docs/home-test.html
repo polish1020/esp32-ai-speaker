@@ -15,8 +15,8 @@ button.bad[aria-pressed=true]{background:#aa451c}textarea{display:block;resize:v
 #report{margin:8px 0 12px;font-size:14px}summary{cursor:pointer;padding-top:10px}time{color:#6c7c75;font:13px system-ui}
 </style>
 <header><div class="flex"><h1>小豆 · 回家实测</h1><b id="count"></b></div><progress max="8" value="0"></progress></header>
-<small>微雪 1.85C-BOX V2　/　0.4.68　/　约 5 分钟</small>
-<p>先请云端确认已经装上 0.4.68。若未安装，保持通电并在路由器 App 核实音箱所连的 2.4 GHz 节点，升级期间不要拔电。旧版结果只能作为对照。</p>
+<small>微雪 1.85C-BOX V2　/　0.4.69　/　约 5 分钟</small>
+<p>先请云端确认已经装上 0.4.69。若未安装，保持通电并在路由器 App 核实音箱所连的 2.4 GHz 节点，升级期间不要拔电。旧版结果只能作为对照。</p>
 <p>保持通电，关掉网页语音实验室。点时钟下方的齿轮，确认第一行是「云端小豆」。若不是，轻点这一行切换。退出设置，返回时钟。只测待机唤醒可直接做第 07 项。</p>
 <small>选结果时自动记下时间。再次点选可取消。记录保存在当前浏览器，页面不联网。完成后请复制末尾的反馈。</small>
 <section><div class="flex"><h2>01 触摸</h2><time></time></div>
@@ -44,7 +44,7 @@ button.bad[aria-pressed=true]{background:#aa451c}textarea{display:block;resize:v
 <div class="flex"><button>通过</button><button class="bad">有问题</button><button>未测</button></div>
 <details ><summary>记录备注</summary>
 <textarea rows="2" aria-label="06 正常告别备注" placeholder="异常现象或耗时（选填）"></textarea></details></section><section><div class="flex"><h2>07 远近唤醒</h2><time></time></div>
-<p>在时钟页，面向音箱，保持平常说话音量。在 1 米、3 米各喊 3 次「小豆」。唤醒后轻点中央回时钟，安静 3 秒再试。漏唤醒时在原位置补试「你好小豆」。</p><p class="target">记下两组进入对话界面的次数、漏唤醒的大致时间和完整称呼能否唤醒。把已进入对话但未出声单独记录。</p>
+<p>在时钟页，面向音箱，保持平常说话音量。在 1 米、3 米各喊 3 次「小豆」。唤醒后轻点中央回时钟，安静 3 秒再试。漏唤醒时在原位置补试「你好小豆」。</p><p class="target">记下两组进入对话界面的次数、漏唤醒的北京时间和完整称呼能否唤醒。留意无人呼叫时是否自己开始问候。把已进入对话但未出声单独记录。</p>
 <div class="flex"><button>通过</button><button class="bad">有问题</button><button>未测</button></div>
 <details open><summary>记录命中次数</summary>
 <textarea rows="2" aria-label="07 远近唤醒备注" placeholder="1 米 __ / 3，3 米 __ / 3，完整称呼与时间"></textarea></details></section><section><div class="flex"><h2>08 静默退出</h2><time></time></div>
@@ -57,7 +57,7 @@ button.bad[aria-pressed=true]{background:#aa451c}textarea{display:block;resize:v
 <textarea id="report" rows="10" readonly aria-label="结果汇总"></textarea>
 <div class="flex"><button id="copy">复制结果</button><button id="reset">清空本轮</button></div><p id="status" role="status"></p>
 <script>
-const $=s=>document.querySelector(s),items=[...document.querySelectorAll('section')],key='box-home-468'
+const $=s=>document.querySelector(s),items=[...document.querySelectorAll('section')],key='box-home-469'
 let state=[]
 try{state=JSON.parse(localStorage.getItem(key)||'[]')}catch{}
 function render(){
@@ -73,7 +73,7 @@ function render(){
  })
  $('progress').value=done
  $('#count').textContent=done+' / 8 项已记录'
- $('#report').value=['小豆 0.4.68 · '+good+' 项通过 · 北京时间',...lines].join('\n')
+ $('#report').value=['小豆 0.4.69 · '+good+' 项通过 · 北京时间',...lines].join('\n')
  $('#status').textContent=''
  try{localStorage.setItem(key,JSON.stringify(state))}catch{$('#status').textContent='此浏览器无法保存进度，请在关闭页面前复制结果。'}
 }
