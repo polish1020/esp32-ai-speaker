@@ -54,6 +54,7 @@ extern atomic_uint wake_vad, wake_candidates, wake_hits;
 extern atomic_uint wake_audio_ms, wake_compute_ms;
 extern atomic_uint wake_phrase, wake_score;
 extern atomic_uint idle_peak, idle_floor, weak_windows;
+extern atomic_uint mn_limited, mn_rejected, mn_gate, mn_at_ms;
 extern atomic_bool keyword_guard;
 extern atomic_uint guarded_samples, keyword_breaks;
 extern atomic_uint guard_late_ms, guard_quiet_ms;

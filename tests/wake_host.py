@@ -200,13 +200,21 @@ static int16_t samples[512];
 static int chunk = 512, used, wake_candidates, wake_audio_ms, wake_compute_ms;
 static unsigned wake_phrase, wake_score, last_output_ms;
 static unsigned live, expected_gain = 16;
+static unsigned mn_limited, mn_rejected, mn_gate, mn_at_ms;
 static int model, *recognizer = &model;
 static esp_mn_results_t result;
 static int64_t now_ms(void) { static int t; return t += 18; }
 static esp_mn_state_t detect(int *r, int16_t *buf) {
-    assert(r == recognizer && buf[0] == 3*(int)expected_gain && buf[511] == 4*(int)expected_gain);
-    if (buf[1])
-        assert(buf[1] == INT16_MIN && buf[2] == INT16_MAX);
+    assert(r == recognizer);
+    if (!expected_gain) {
+        // No saturation even for the largest peak seen on the device.
+        assert(buf[2] > 32000 && buf[2] < INT16_MAX && buf[1] == -buf[2]);
+        assert(buf[3] == buf[2]/2);
+    } else {
+        assert(buf[0] == 3*(int)expected_gain && buf[511] == 4*(int)expected_gain);
+        if (buf[1])
+            assert(buf[1] == INT16_MIN && buf[2] == INT16_MAX);
+    }
     return ESP_MN_STATE_DETECTED;
 }
 static esp_mn_results_t *results(int *r) { assert(r == recognizer); return &result; }
@@ -225,7 +233,8 @@ int main(void) {
         assert(!keyword_audio(raw, 200));
         assert(keyword_audio(raw + 200, 312) == (id <= 2));
         assert(raw[0] == 3 && raw[1] == -9000 && raw[2] == 9000);
-        assert(wake_phrase == (id == 1 ? 1u : 2u) && wake_score == 750);
+        assert(wake_phrase == (id <= 2 ? (unsigned)id : 0));
+        assert(wake_score == (id <= 2 ? 750u : 0u));
         assert(!used && wake_candidates == id && wake_audio_ms == 32 * id);
         assert(wake_compute_ms == 18 * id);
     }
@@ -240,10 +249,19 @@ int main(void) {
     // The same short name that was rejected over a recent output tail
     // can be accepted after one second without speaker reference.
     last_output_ms = (uint32_t)now_ms() - 1000;
-    result = (esp_mn_results_t){1, {XIAODOU}, {0.223f}};
+    expected_gain = 0;
+    unsigned rejected = mn_rejected;
+    int peaks[] = {8070,9254,11526};
+    for (int i=0;i<3;i++) {
+        raw[2]=peaks[i]; raw[1]=-raw[2]; raw[3]=raw[2]/2;
+        result = (esp_mn_results_t){1, {XIAODOU}, {0.111f}};
+        assert(keyword_audio(raw, 512) && mn_gate==110 && wake_score==111);
+        assert(mn_at_ms && mn_limited==(unsigned)(i+1) && raw[2]==peaks[i]);
+    }
+    result = (esp_mn_results_t){1, {XIAODOU}, {0.110f}};
     assert(keyword_audio(raw, 512));
-    result = (esp_mn_results_t){1, {XIAODOU}, {0.149f}};
-    assert(!keyword_audio(raw, 512));
+    result = (esp_mn_results_t){1, {XIAODOU}, {0.109f}};
+    assert(!keyword_audio(raw, 512) && mn_rejected==rejected+1);
     raw[1] = raw[2] = 0;
     raw[3] = 128;
     expected_gain = 32;
@@ -251,23 +269,23 @@ int main(void) {
     assert(keyword_audio(raw, 512));
     raw[3] = 32;
     expected_gain = 85;
-    result = (esp_mn_results_t){1, {XIAODOU}, {0.149f}};
+    result = (esp_mn_results_t){1, {XIAODOU}, {0.109f}};
     assert(!keyword_audio(raw,512) && raw[3]==32);
     raw[3] = 10;
     expected_gain = 47;
-    result = (esp_mn_results_t){1, {XIAODOU}, {0.149f}};
+    result = (esp_mn_results_t){1, {XIAODOU}, {0.109f}};
     assert(!keyword_audio(raw,512));
     raw[3] = 32;
     live = 1;
     expected_gain = 16;
     result = (esp_mn_results_t){1, {XIAODOU}, {0.279f}};
-    assert(!keyword_audio(raw, 512));
+    assert(!keyword_audio(raw, 512) && mn_gate==280);
     result = (esp_mn_results_t){1, {XIAODOU}, {0.303f}};
     assert(keyword_audio(raw, 512));
     live = 0;
     last_output_ms = (uint32_t)now_ms();
     result = (esp_mn_results_t){1, {XIAODOU}, {0.303f}};
-    assert(!keyword_audio(raw, 512));
+    assert(!keyword_audio(raw, 512) && mn_gate==350);
 }
 """
 with tempfile.TemporaryDirectory() as tmp:

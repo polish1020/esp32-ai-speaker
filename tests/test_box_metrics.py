@@ -13,13 +13,18 @@ class Timeline(unittest.TestCase):
             return now.isoformat() + " " + json.dumps(dict(
                 version="0.4.68", provider="agent", state="Idle", boot=boot, uptime=100,
                 diag=dict(weak_windows=count, candidates=count, wake_phrase=1,
-                          wake_score=144, idle_peak=35, idle_floor=2)))
+                          wake_score=144, idle_peak=35, idle_floor=2, mn_gate=110,
+                          mn_at_ms=40000, mn_rejected=0, mn_limited=count)))
 
         stats = list(summarize([row("a", 0), row("a", 1), row("a", 1), row("b", 2)], now))
         self.assertEqual([r.get("last_score") for r in stats], [None, 0.144, None, None])
         self.assertEqual(stats[1]["new_weak_windows"], 1)
         self.assertEqual(stats[1]["idle_peak"], 35)
         self.assertEqual(stats[1]["idle_floor"], 2)
+        self.assertEqual(stats[1]["last_gate"], 0.11)
+        self.assertEqual(stats[1]["new_mn_limited"], 1)
+        self.assertEqual(stats[1]["last_candidate_ms"], 40000)
+        self.assertNotIn("last_gate", stats[2])
 
     def test_show_ota_times_without_link_identifiers(self):
         now = datetime.datetime.now(datetime.timezone.utc)

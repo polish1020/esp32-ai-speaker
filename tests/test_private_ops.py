@@ -171,10 +171,12 @@ class PrivateOpsTest(unittest.TestCase):
             "wake_audio_ms wake_compute_ms keyword_breaks queued_frames sent_frames "
             "read_errors send_errors send_max_ms guarded_samples").split(), 1))
         wake = dict(link, idle_peak=43, idle_floor=2, weak_windows=1, wake_phrase=1, wake_score=202)
-        for diag in (self.diag, extended, {**extended, **perf}, storage, mesh, ota, link, wake):
+        decision = dict(wake, mn_limited=32, mn_rejected=2, mn_gate=110, mn_at_ms=87654)
+        for diag in (self.diag, extended, {**extended, **perf}, storage, mesh, ota, link, wake, decision):
             self.assertEqual(self.report(dict(sample(), diag=diag)), {})
             self.assertEqual(visit.ops.latest(1)[0][2]["diag"], diag)
-        for bad in (dict(wake, audio="no"), dict(wake, idle_peak=-1), dict(link, ssid="home"), dict(link, guard=True),
+        for bad in (dict(decision, mn_gate=-1), dict(decision, mn_rejected="name"),
+                    dict(wake, audio="no"), dict(wake, idle_peak=-1), dict(link, ssid="home"), dict(link, guard=True),
                     dict(ota, channel=15), dict(ota, ota_bytes=-1), dict(mesh, ota_bytes=1),
                     dict(mesh, channel=15), dict(mesh, node="MAC"), dict(mesh, ssid="hidden"),
                     dict(storage, scans=2), dict(self.diag, vad=2), dict(extended, text_ms="no"),

@@ -357,6 +357,7 @@ atomic_uint wake_vad, wake_candidates, wake_hits;
 atomic_uint wake_audio_ms, wake_compute_ms;
 atomic_uint wake_phrase, wake_score;
 atomic_uint idle_peak, idle_floor, weak_windows;
+atomic_uint mn_limited, mn_rejected, mn_gate, mn_at_ms;
 enum { XIAODOU = 1, HELLO_XIAODOU = 2 };
 
 bool voice_xiaodou_wake(void) { return recognizer != NULL; }
@@ -403,17 +404,25 @@ static bool keyword_audio(const int16_t *pcm, int n) {
         // needs more headroom in the recognizer; the PCM above stays intact.
         int minimum = peak >= 22 ? 48 : 86;
         int gain = quiet && peak < 256 ? 4096 / (peak < minimum ? minimum : peak) : 16;
+        // A clean ADC frame can still clip after the 16x recognition gain.
+        // Limit only the private idle frame, preserving relative levels
+        // within it and leaving speech uplink and playback detection alone.
+        int gain_q8 = gain * 256;
+        if (quiet && peak * gain > INT16_MAX) {
+            gain_q8 = INT16_MAX * 256 / peak;
+            ++mn_limited;
+        }
         for (int i = 0; i < chunk; i++) {
-            int v = samples[i] * gain;
+            int v = samples[i] * gain_q8 / 256;
             samples[i] = v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : v;
         }
         int64_t started = now_ms();
         esp_mn_state_t state = mn->detect(recognizer, samples);
-        wake_compute_ms += (unsigned)(now_ms() - started);
+        int64_t finished = now_ms();
+        wake_compute_ms += (unsigned)(finished - started);
         wake_audio_ms += chunk / 16; // 16 kHz mono
         if (state == ESP_MN_STATE_DETECTED) {
             esp_mn_results_t *r = mn->get_results(recognizer);
-            ++wake_candidates;
             int id = r && r->num ? r->command_id[0] : 0;
             bool matched = false;
             if (id == XIAODOU || id == HELLO_XIAODOU) {
@@ -421,9 +430,16 @@ static bool keyword_audio(const int16_t *pcm, int n) {
                 wake_score = (unsigned)(r->prob[0] * 1000);
                 // A name during playback only resets the current turn. Keep
                 // the stricter tail gate when it would start a new session.
-                float threshold = quiet ? 0.15f : live ? 0.28f : 0.35f;
-                matched = r->prob[0] >= (id == XIAODOU ? threshold : 0.10f);
+                unsigned gate = id == HELLO_XIAODOU ? 100 : quiet ? 110 : live ? 280 : 350;
+                mn_gate = gate;
+                matched = r->prob[0] >= gate / 1000.0f;
+                if (!matched)
+                    ++mn_rejected;
+            } else {
+                wake_phrase = wake_score = mn_gate = 0;
             }
+            mn_at_ms = (uint32_t)finished;
+            ++wake_candidates;
             mn->clean(recognizer);
             if (matched)
                 return true;

@@ -39,7 +39,7 @@ def summarize(lines, now):
             elapsed = row["uptime"] - prev["uptime"]
             for k in ("polls", "press", "touch_errors", "vad", "candidates", "wake", "speech",
                       "tts", "gaps", "dac_errors", "exits", "dropped", "lost",
-                      "weak_windows", "rx_overruns", "clip_frames", "guard_late_ms", "guard_quiet_ms",
+                      "mn_limited", "mn_rejected", "weak_windows", "rx_overruns", "clip_frames", "guard_late_ms", "guard_quiet_ms",
                       "wake_audio_ms", "wake_compute_ms", "keyword_breaks", "queued_frames",
                       "sent_frames", "read_errors", "send_errors", "guarded_samples"):
                 a, b = (prev, row) if k in ("dropped", "lost") else (before, diag)
@@ -53,6 +53,9 @@ def summarize(lines, now):
             if stats.get("new_candidates") and "wake_score" in diag:
                 stats["last_phrase"] = diag["wake_phrase"]
                 stats["last_score"] = diag["wake_score"] / 1000
+                if "mn_gate" in diag:
+                    stats["last_gate"] = diag["mn_gate"] / 1000
+                    stats["last_candidate_ms"] = diag["mn_at_ms"]
         # A wake event is posted by the UI for either a keyword or a tap.
         # Session.created may arrive in the next report. Never pair a fresh
         # wake with an older retained timestamp or a different boot/provider.
