@@ -1,5 +1,13 @@
 # 微雪小豆语音调试
 
+## 0.4.67 远程诊断
+
+用 `python3 -m tools.cloud_ops --link logs -n 12 | python3 -m tools.box_metrics` 对照同一 boot 的增量。试运行的 `voice_probe=1` 表示 WSS 鉴权成功，没有传入音频。正常重启后该项归零，用 speaker-voice 的 `BOX standby connect_ms` 检查语音待机，工具看 `tool_online`。
+
+- `rx_overruns` 从 I2S 启动时开始累计。板级初始化先启用 RX，屏幕、存储、网络和模型初始化后才开始采集。先取稳定待机基线，再看握手和说话期间的增量。首次上报已有的数值不能算作对话丢帧。
+- `guard` 表示播报保护。用 `guarded_samples`、`guard_late_ms`、`guard_quiet_ms`、`wake_audio_ms`、`wake_compute_ms`、`clip_frames`、`keyword_breaks` 对照候选数、CPU 和播放断流，区分非语音跳过、处理落后与削波。唤醒阈值保持原值。
+- `queued_frames`、`sent_frames`、`read_errors`、`send_errors` 和 `send_max_ms` 辅助排查唤醒后漏听。切轮会丢弃旧音频，静音也会抽帧。不能仅靠入队与发送之差推算丢包率。结合新轮开始、网关首包与识别定稿定位。
+
 ## 待机唤醒诊断
 
 0.4.65 播放期间仅用当前音频流里判定为非人声的末尾 96 ms 补词头。待机仍保留 224 ms。两者复用同一块内存，换流、换会话及返回待机时重置有效长度。播放中不使用待机的峰值触发，也不读取可能带入上一轮问句的 AFE 公用缓存。

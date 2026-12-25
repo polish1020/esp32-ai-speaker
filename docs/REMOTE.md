@@ -1,5 +1,48 @@
 # BOX V2 远程 OTA 与云端日志
 
+## 已配对音箱的长期入口
+
+这台微雪从 0.4.67 起使用 `--link`。操作员仍通过 Workbench OAuth 登录，操作员登录过期不影响音箱运行。使用已有的私有实例标识，勿在聊天和仓库内粘贴凭据或原始日志。
+
+```sh
+export BOX_INSTANCE="$(cat .local/box-instance)"
+python3 -m tools.cloud_ops --link status
+python3 -m tools.cloud_ops --link logs -n 12 | python3 -m tools.box_metrics
+```
+
+先核对 UTC 时间、版本和开机标识。待机约 30 秒一次，对话约 8 秒，试运行约 5 秒，另加网络时间。音箱主动连 ECS，无需家庭端口映射或固定公网 IP。家庭出口、DHCP 地址或 Mesh 节点变化不需要修改云端。换 Wi-Fi 名称或密码后需重新配网。网络应支持校时和出站 IPv4 TCP 38445、38446。
+
+- `box-link.service` 在 38445 验证设备对随机挑战的 HMAC 响应。管理员通过 Workbench 操作。数据在 `/var/lib/box-link`，发布目录在 `/opt/box-link/release`。管理通道不能开麦。
+- `box-link-voice.service` 在 38446 只转发两个 WSS 路径，语音与工具各自鉴权。检查 `speaker-voice` 的待机握手和设备的 `tool_online`。两个 TLS 端口接受任意来源 IPv4 的连接，保留证书、配对和签名校验。不要开放中继后端、终端或 DSH 管理接口。
+- `--private-ip` 只用于旧临时通道，38443 和 38444 按原计划关停。不带参数操作域名服务。三个入口的记录与清单独立。
+
+### 日常升级和重启
+
+普通升级使用干净的 ESP-IDF 5.5.2 构建目录和原分区，不设置 `BOX_LINK_FILE`。配对及签名路由从 NVS 读取。仅在设备空闲、上报新鲜、无在途发布时操作。先构建和回归测试更高版本，再执行下列命令。
+
+```sh
+python3 -m tools.cloud_ops --link publish "$(cat version.txt)"
+python3 -m tools.cloud_ops --link status
+python3 -m tools.cloud_ops --link logs -n 10 | python3 -m tools.box_metrics
+```
+
+核对新槽位、版本、`attempt` 与发布摘要相同、同一新 boot、`pending=true` 和 AFE 健康。观察至少 20 秒，云端模式检查工具和语音探测成功、无新增错误。在启动后 180 秒内只确认一次，否则让设备回滚。若 Workbench 超时先读状态，不盲目重发。
+
+```sh
+python3 -m tools.cloud_ops --link confirm BOOT_ID
+python3 -m tools.cloud_ops --link status
+# 同一 boot、目标版本、pending=false 且清单仍属本次发布后执行
+python3 -m tools.cloud_ops --link withdraw
+```
+
+待机时可用 `--link reboot` 和 `--link reboot-status` 复核。迁移已完成，不再双写清单。
+
+### 迁移和轮换
+
+`server/ops/install-link.sh` 仅供首次安装，依赖原临时配置和已配对 ECS，不负责安全组。不要在现有实例重装或自动换证。独立安全备份证书、私钥和配对资料。一次性构建用 `-D BOX_LINK_FILE=绝对路径` 嵌入两份公开证书、地址及角色签名，仅私下分发。启动时检查原配对 IP、角色和签名，原子写入一个 NVS blob。保留旧配对键，旧固件失去临时通道后需局域网或 USB 恢复。
+
+当前配置至 **2036-12-01 08:00（北京时间）**。在此之前安排证书和签名配置轮换。ECS 目标地址与证书受校验，若云服务器要换公网 IP，先趁旧服务可达时迁移固件和工具配对地址，实测新连接再关闭旧入口。家庭宽带换 IP 无需此操作。
+
 ## 直连更新和重启验收
 
 适用于已配对的微雪 1.85C-BOX V2。电脑和音箱在同一局域网。保留仓库原有的 `.local/device.crt` 和 `.local/token`。使用 Python 3.10 或以上。把下方 IP 改成当前设备地址。预编译文件只包含应用，不能作为整片 Flash 镜像使用。
@@ -22,7 +65,9 @@ python3 tools/speaker.py status "$IP"
 
 确认 pending=false。如启动回到本地模式且已配置云端小豆，可在屏幕切换或使用 `python3 tools/speaker.py control "$IP" agent` 保存选择。临时云端选择只在当次开机有效。原升级监测仅针对 0.4.31，收到其他槽位或版本可能退出并撤销旧清单，不会替本次安装确认。以本地 status 和新上报为准。
 
-### 云端重启
+### 云端重启（旧通道示例）
+
+当前音箱用上文的 `--link`，下方命令仅供迁移前的设备使用。
 
 使用已有 Workbench 登录和 BOX_INSTANCE。仅当正在使用临时 IP 管理时才带 `--private-ip`。正式域名恢复后去掉此选项，使用同一条正在上报的通道查询。新设备首次升级前需同步更新正式入口 ops.py 和独立入口的 ops.py、private_ops.py。旧版没有此能力。
 
@@ -206,7 +251,7 @@ python tools/speaker.py pair PORT --ops --host YOUR_DSH_HOST
 
 解除运维配对使用 `python tools/speaker.py pair PORT --ops --clear`。未配对不启动上报任务。配对后关掉家庭电脑仍可用。不要将局域网管理接口转发到公网。
 
-## 云端 Codex 的日常操作
+## 原域名服务的日常操作（不适用于已迁移的设备）
 
 仓库根目录，使用已授权的 Workbench CLI，设置环境变量 BOX_INSTANCE 为对应 ECS 实例 ID（默认 cn-shanghai，可用 BOX_REGION 修改）。先核对目标主机及最近的上报时间。查询不需要把任何设备令牌交给 Codex。
 
