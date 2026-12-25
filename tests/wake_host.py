@@ -89,13 +89,15 @@ print("PASS: priority restored on cache hit, normal detection, silence and concu
 
 idle = src[src.index("static bool keyword_frame("):src.index("static void process(")]
 idle_stubs = r"""
+#include <stdlib.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <assert.h>
 #include <string.h>
 enum { PRE_ROLL=16*224, VAD_SPEECH=1 };
 static int16_t pre_roll[PRE_ROLL];
-static int saved_samples, hold_samples, calls;
+static int saved_samples, hold_samples, calls, weak_samples;
+static unsigned idle_peak, idle_floor, weak_windows;
 static bool in_speech, recognizer=true;
 static unsigned last_output_ms;
 #define now_ms() 2000
@@ -108,6 +110,11 @@ static bool wake_detected(const afe_fetch_result_t *f, uint32_t epoch) {
     if (epoch) {
         assert(epoch==7 && f->vad_cache==pre_roll);
         assert(f->vad_cache_size==2*16*96 && f->vad_cache[0]==7 && f->vad_cache[1024]==9);
+        return true;
+    }
+    if (weak_windows) {
+        if (calls++ == 0)
+            assert(f->vad_cache_size == 2*PRE_ROLL && f->vad_cache[PRE_ROLL-512]==32);
         return true;
     }
     if (!calls++) {
@@ -142,6 +149,31 @@ int main(void) {
     }
     f.vad_state=VAD_SPEECH;
     assert(keyword_frame(&f, 120, 7) && !saved_samples);
+    // No VAD. The same peak must not admit isolated transients or
+    // playback. Check that the first quiet frame survives in pre-roll.
+    f.vad_state=0;
+    calls=0; saved_samples=0;
+    for (int i=0;i<48;i++) {
+        for (int j=0;j<512;j++) pcm[j]=2;
+        pcm[0]=32;
+        assert(!keyword_frame(&f,32,0));
+    }
+    for (int j=1;j<512;j++) pcm[j]=j%2 ? 9 : -9;
+    last_output_ms=1500;
+    for (int i=0;i<8;i++) assert(!keyword_frame(&f,32,0));
+    last_output_ms=0;
+    for (int i=0;i<8;i++) assert(!keyword_frame(&f,32,7));
+    for (int j=0;j<512;j++) pcm[j]=2;
+    for (int i=0;i<7;i++) assert(!keyword_frame(&f,2,0));
+    pcm[0]=32;
+    for (int j=1;j<512;j++) pcm[j]=j%2 ? 9 : -9;
+    assert(!keyword_frame(&f,32,0));
+    assert(keyword_frame(&f,32,0) && weak_windows==1 && calls==1);
+    for (int i=0;i<100;i++) keyword_frame(&f,32,0);
+    assert(!hold_samples && !keyword_frame(&f,32,0) && idle_floor>=8 && weak_windows==1);
+    // A modest rise on that learned background should stay quiet.
+    for (int j=1;j<512;j++) pcm[j]=j%2 ? 13 : -13;
+    for (int i=0;i<10;i++) assert(!keyword_frame(&f,32,0));
     recognizer=false;
     assert(!keyword_frame(&f, 90, 0));
 }
@@ -217,6 +249,15 @@ int main(void) {
     expected_gain = 32;
     result = (esp_mn_results_t){1, {XIAODOU}, {0.158f}};
     assert(keyword_audio(raw, 512));
+    raw[3] = 32;
+    expected_gain = 85;
+    result = (esp_mn_results_t){1, {XIAODOU}, {0.149f}};
+    assert(!keyword_audio(raw,512) && raw[3]==32);
+    raw[3] = 10;
+    expected_gain = 47;
+    result = (esp_mn_results_t){1, {XIAODOU}, {0.149f}};
+    assert(!keyword_audio(raw,512));
+    raw[3] = 32;
     live = 1;
     expected_gain = 16;
     result = (esp_mn_results_t){1, {XIAODOU}, {0.279f}};
@@ -248,7 +289,7 @@ typedef struct { uint32_t epoch; int16_t pcm[SAMPLES]; bool reference; } pcm_fra
 typedef struct { int kind, value; uint32_t epoch, stream; } speaker_event_t;
 typedef struct { int ret_value, data_size, vad_state; int16_t *data; } afe_fetch_result_t;
 static unsigned live=4, stream_id=9, playing_stream=9, last_output_ms, active_provider=AGENT;
-static int saved_samples, hold_samples;
+static int saved_samples, hold_samples, weak_samples;
 static unsigned afe_peak, processed_samples, wake_hits, guarded_samples, dropped_frames;
 static unsigned guard_late_ms, guard_quiet_ms;
 static unsigned queued_frames, backlog_max, ref_peak, hits;

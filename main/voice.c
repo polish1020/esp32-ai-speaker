@@ -350,12 +350,13 @@ static model_iface_data_t *recognizer;
 static int16_t *samples;
 enum { PRE_ROLL = 16 * 224 };
 static int16_t *pre_roll;
-static int saved_samples, hold_samples;
+static int saved_samples, hold_samples, weak_samples;
 static int chunk, used;
 static bool in_speech;
 atomic_uint wake_vad, wake_candidates, wake_hits;
 atomic_uint wake_audio_ms, wake_compute_ms;
 atomic_uint wake_phrase, wake_score;
+atomic_uint idle_peak, idle_floor, weak_windows;
 enum { XIAODOU = 1, HELLO_XIAODOU = 2 };
 
 bool voice_xiaodou_wake(void) { return recognizer != NULL; }
@@ -398,7 +399,10 @@ static bool keyword_audio(const int16_t *pcm, int n) {
         for (int i = 0; i < chunk; i++)
             if (abs(samples[i]) > peak)
                 peak = abs(samples[i]);
-        int gain = quiet && peak < 256 ? 4096 / (peak < 86 ? 86 : peak) : 16;
+        // Keep the old ceiling on the noise floor. Only weak idle speech
+        // needs more headroom in the recognizer; the PCM above stays intact.
+        int minimum = peak >= 22 ? 48 : 86;
+        int gain = quiet && peak < 256 ? 4096 / (peak < minimum ? minimum : peak) : 16;
         for (int i = 0; i < chunk; i++) {
             int v = samples[i] * gain;
             samples[i] = v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : v;
@@ -463,8 +467,34 @@ static bool keyword_frame(const afe_fetch_result_t *frame, unsigned peak, uint32
         return false;
     int n = frame->data_size / 2;
     bool near_output = (uint32_t)now_ms() - last_output_ms < 1000;
-    if (!epoch && !near_output && peak >= 56)
-        hold_samples = 16 * 896;
+    // The normal VAD and strong onset are still immediate. A quieter
+    // onset must persist above the local background for 64 ms. Learn the
+    // background from non-speech frames, including steady fans, so a
+    // sustained sound cannot keep refreshing the weak path indefinitely.
+    bool idle = !epoch && !near_output;
+    if (idle && peak > idle_peak)
+        idle_peak = peak;
+    if (idle && peak < 56 && frame->vad_state != VAD_SPEECH && n > 0) {
+        static int floor_q8 = 2 * 256;
+        int sum = 0;
+        for (int i = 0; i < n; ++i)
+            sum += abs(frame->data[i]);
+        int level = sum * 256 / n;
+        bool rises = peak >= 22 && level >= 4 * 256 && level >= 2 * floor_q8;
+        floor_q8 += (level - floor_q8) / (level > floor_q8 ? 32 : 8);
+        idle_floor = (floor_q8 + 128) / 256;
+        weak_samples = rises ? weak_samples + n : 0;
+        if (weak_samples >= 16 * 64) {
+            weak_samples = 16 * 64;
+            if (!hold_samples && !in_speech)
+                ++weak_windows;
+            hold_samples = 16 * 896;
+        }
+    } else {
+        weak_samples = 0;
+        if (idle && peak >= 56)
+            hold_samples = 16 * 896;
+    }
     if (frame->vad_state != VAD_SPEECH && hold_samples <= 0) {
         in_speech = false;
         // During playback cover the 64 ms VAD onset plus one 32 ms frame.
@@ -530,7 +560,7 @@ static void process(void *arg) {
                 ++wake_hits;
             continue;
         }
-        hold_samples = 0;
+        weak_samples = hold_samples = 0;
         // Keep the ASR clock running with silence throughout actual playback,
         // including pauses between packets and the DAC/AFE tail. Only a local
         // name match can start a fresh turn. Tag it with both generation IDs.

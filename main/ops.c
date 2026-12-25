@@ -710,13 +710,16 @@ static bool heartbeat(state_t s) {
                 ",\"guard\":%u,\"tool_online\":%u,\"voice_probe\":%u,\"rx_overruns\":%u"
                 ",\"clip_frames\":%u,\"guard_late_ms\":%u,\"guard_quiet_ms\":%u,\"wake_audio_ms\":%u"
                 ",\"wake_compute_ms\":%u,\"keyword_breaks\":%u,\"queued_frames\":%u,\"sent_frames\":%u"
-                ",\"read_errors\":%u,\"send_errors\":%u,\"send_max_ms\":%u,\"guarded_samples\":%u" "}}",
+                ",\"read_errors\":%u,\"send_errors\":%u,\"send_max_ms\":%u,\"guarded_samples\":%u"
+                ",\"idle_peak\":%u,\"idle_floor\":%u,\"weak_windows\":%u"
+                ",\"wake_phrase\":%u,\"wake_score\":%u}}",
                 (unsigned)keyword_guard, (unsigned)device_tools_online(), (unsigned)probe,
                 (unsigned)bsp_rx_overruns(), (unsigned)clip_frames, (unsigned)guard_late_ms,
                 (unsigned)guard_quiet_ms, (unsigned)wake_audio_ms, (unsigned)wake_compute_ms,
                 (unsigned)keyword_breaks, (unsigned)queued_frames, (unsigned)sent_frames,
                 (unsigned)read_errors, (unsigned)send_errors, (unsigned)send_max_ms,
-                (unsigned)guarded_samples);
+                (unsigned)guarded_samples, (unsigned)atomic_exchange(&idle_peak, 0),
+                (unsigned)idle_floor, (unsigned)weak_windows, (unsigned)wake_phrase, (unsigned)wake_score);
             if (more < 0 || more >= sizeof report - pos)
                 return false;
         }

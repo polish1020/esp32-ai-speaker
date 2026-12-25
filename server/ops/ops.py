@@ -223,7 +223,9 @@ def record(r, *, diagnostics=None):
             "wake_compute_ms", "keyword_breaks", "queued_frames", "sent_frames",
             "read_errors", "send_errors", "send_max_ms", "guarded_samples",
         }
-        if (type(diagnostics) is not dict or set(diagnostics) not in (base, base | trace, counters, storage, mesh, ota, link)
+        wake = link | {"idle_peak", "idle_floor", "weak_windows", "wake_phrase", "wake_score"}
+        if (type(diagnostics) is not dict
+                or set(diagnostics) not in (base, base | trace, counters, storage, mesh, ota, link, wake)
                 or ("channel" in diagnostics and diagnostics["channel"] not in range(15))
                 or any(type(v) is not int or not 0 <= v <= 0xFFFFFFFF for v in diagnostics.values())):
             raise ValueError("Invalid device counters")

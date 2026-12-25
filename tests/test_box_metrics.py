@@ -6,6 +6,21 @@ from tools.box_metrics import idle_samples, summarize
 
 
 class Timeline(unittest.TestCase):
+    def test_weak_activity_and_new_candidate_only(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+
+        def row(boot, count):
+            return now.isoformat() + " " + json.dumps(dict(
+                version="0.4.68", provider="agent", state="Idle", boot=boot, uptime=100,
+                diag=dict(weak_windows=count, candidates=count, wake_phrase=1,
+                          wake_score=144, idle_peak=35, idle_floor=2)))
+
+        stats = list(summarize([row("a", 0), row("a", 1), row("a", 1), row("b", 2)], now))
+        self.assertEqual([r.get("last_score") for r in stats], [None, 0.144, None, None])
+        self.assertEqual(stats[1]["new_weak_windows"], 1)
+        self.assertEqual(stats[1]["idle_peak"], 35)
+        self.assertEqual(stats[1]["idle_floor"], 2)
+
     def test_show_ota_times_without_link_identifiers(self):
         now = datetime.datetime.now(datetime.timezone.utc)
         timing = dict(ota_bytes=25600, ota_connect_ms=800, ota_read_ms=7400, ota_write_ms=10)

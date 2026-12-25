@@ -28,7 +28,7 @@ def summarize(lines, now):
                  "version": row["version"], "mode": row["provider"], "state": row["state"]}
         for k in ("cpu0", "cpu1", "ui_ms", "flush_ms", "backlog", "internal", "sd", "cached", "channel", "scans", "moves",
                   "ota_bytes", "ota_connect_ms", "ota_read_ms", "ota_write_ms",
-                  "guard", "tool_online", "voice_probe", "send_max_ms"):
+                  "guard", "tool_online", "voice_probe", "send_max_ms", "idle_peak", "idle_floor"):
             if k in diag and not (k.startswith("cpu") and diag[k] == 101):
                 stats[k] = diag[k]
         if diag.get("rssi_loss"):
@@ -39,7 +39,7 @@ def summarize(lines, now):
             elapsed = row["uptime"] - prev["uptime"]
             for k in ("polls", "press", "touch_errors", "vad", "candidates", "wake", "speech",
                       "tts", "gaps", "dac_errors", "exits", "dropped", "lost",
-                      "rx_overruns", "clip_frames", "guard_late_ms", "guard_quiet_ms",
+                      "weak_windows", "rx_overruns", "clip_frames", "guard_late_ms", "guard_quiet_ms",
                       "wake_audio_ms", "wake_compute_ms", "keyword_breaks", "queued_frames",
                       "sent_frames", "read_errors", "send_errors", "guarded_samples"):
                 a, b = (prev, row) if k in ("dropped", "lost") else (before, diag)
@@ -50,6 +50,9 @@ def summarize(lines, now):
                     stats["poll_hz"] = round(delta / elapsed, 1)
                 elif delta:
                     stats["new_" + k] = delta
+            if stats.get("new_candidates") and "wake_score" in diag:
+                stats["last_phrase"] = diag["wake_phrase"]
+                stats["last_score"] = diag["wake_score"] / 1000
         # A wake event is posted by the UI for either a keyword or a tap.
         # Session.created may arrive in the next report. Never pair a fresh
         # wake with an older retained timestamp or a different boot/provider.
